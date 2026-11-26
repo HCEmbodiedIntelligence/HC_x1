@@ -171,4 +171,51 @@ inline std::vector<int16_t> fingerDirectionsToMotorPos(
   return positions;
 }
 
+struct HandFeedbackState {
+  std::vector<int16_t> actual_motor_positions;
+  uint64_t feedback_count{0};
+  uint64_t published_feedback_count{0};
+};
+
+inline bool recordMotorPositionFeedback(HandFeedbackState &state,
+                                        std::vector<int16_t> positions) {
+  if (positions.size() != 10) {
+    return false;
+  }
+  state.actual_motor_positions = std::move(positions);
+  ++state.feedback_count;
+  return true;
+}
+
+inline bool hasFreshMotorFeedback(bool enabled, const HandFeedbackState &state) {
+  if (!enabled) {
+    return true;
+  }
+  return state.actual_motor_positions.size() == 10 &&
+         state.feedback_count > state.published_feedback_count;
+}
+
+inline bool canPublishHandJointState(bool right_enabled,
+                                     const HandFeedbackState &right,
+                                     bool left_enabled,
+                                     const HandFeedbackState &left) {
+  if (!right_enabled && !left_enabled) {
+    return false;
+  }
+  return hasFreshMotorFeedback(right_enabled, right) &&
+         hasFreshMotorFeedback(left_enabled, left);
+}
+
+inline bool isCompleteFiniteJointPositions(const std::vector<double> &positions) {
+  if (positions.size() != 10) {
+    return false;
+  }
+  for (double pos : positions) {
+    if (!std::isfinite(pos)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 }  // namespace omnihand_o10_rs485_bridge

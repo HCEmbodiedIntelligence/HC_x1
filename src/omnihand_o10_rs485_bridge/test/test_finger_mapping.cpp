@@ -5,6 +5,7 @@
 #include <cmath>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -89,6 +90,49 @@ int main() {
   assert(std::abs(omnihand_o10_rs485_bridge::advanceVrClosure(
                       0.0, 1.0, 0.1, 0.5, 0.5) -
                   0.2) < 1e-9);
+
+  // Freshness gating and conversion validation for /observation/hands/joint_states
+  {
+    omnihand_o10_rs485_bridge::HandFeedbackState right_fb;
+    omnihand_o10_rs485_bridge::HandFeedbackState left_fb;
+    assert(!omnihand_o10_rs485_bridge::canPublishHandJointState(
+        false, right_fb, false, left_fb));
+    assert(!omnihand_o10_rs485_bridge::canPublishHandJointState(
+        true, right_fb, true, left_fb));
+    assert(!omnihand_o10_rs485_bridge::recordMotorPositionFeedback(
+        right_fb, std::vector<int16_t>(9, 1000)));
+    assert(right_fb.feedback_count == 0);
+    assert(omnihand_o10_rs485_bridge::recordMotorPositionFeedback(
+        right_fb, std::vector<int16_t>(10, 1000)));
+    assert(!omnihand_o10_rs485_bridge::canPublishHandJointState(
+        true, right_fb, true, left_fb));
+    assert(omnihand_o10_rs485_bridge::canPublishHandJointState(
+        true, right_fb, false, left_fb));
+    assert(omnihand_o10_rs485_bridge::recordMotorPositionFeedback(
+        left_fb, std::vector<int16_t>(10, 2000)));
+    assert(omnihand_o10_rs485_bridge::canPublishHandJointState(
+        true, right_fb, true, left_fb));
+    right_fb.published_feedback_count = right_fb.feedback_count;
+    left_fb.published_feedback_count = left_fb.feedback_count;
+    assert(!omnihand_o10_rs485_bridge::canPublishHandJointState(
+        true, right_fb, true, left_fb));
+    assert(omnihand_o10_rs485_bridge::recordMotorPositionFeedback(
+        right_fb, std::vector<int16_t>(10, 1100)));
+    assert(!omnihand_o10_rs485_bridge::canPublishHandJointState(
+        true, right_fb, true, left_fb));
+    assert(omnihand_o10_rs485_bridge::recordMotorPositionFeedback(
+        left_fb, std::vector<int16_t>(10, 2100)));
+    assert(omnihand_o10_rs485_bridge::canPublishHandJointState(
+        true, right_fb, true, left_fb));
+
+    assert(omnihand_o10_rs485_bridge::isCompleteFiniteJointPositions(
+        std::vector<double>(10, 0.25)));
+    assert(!omnihand_o10_rs485_bridge::isCompleteFiniteJointPositions(
+        std::vector<double>(9, 0.25)));
+    std::vector<double> with_nan(10, 0.25);
+    with_nan[4] = std::numeric_limits<double>::quiet_NaN();
+    assert(!omnihand_o10_rs485_bridge::isCompleteFiniteJointPositions(with_nan));
+  }
 
   const auto r_names = rightJointNames16();
   const auto l_names = leftJointNames16();

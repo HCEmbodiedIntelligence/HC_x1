@@ -22,7 +22,7 @@ struct HandController {
   std::shared_ptr<agilink::omnihand::OmniHand2025> hand;
   std::vector<FingerMapping> finger_range;
   std::vector<double> finger_directions;
-  std::vector<int16_t> actual_motor_positions;
+  HandFeedbackState feedback;
   int init_step{0};
   rclcpp::Time last_init_time;
   bool init_done{false};
@@ -46,6 +46,7 @@ class OmniHandO10Rs485BridgeNode : public rclcpp::Node {
   void onHandJointStateTimer();
   bool stepInitGrasp(HandController &ctrl, const char *name, bool is_left);
   void sendPositions(HandController &ctrl);
+  void readPositions(HandController &ctrl);
   void collectTactileData(HandController &ctrl, std::vector<double> &data,
                           size_t start_idx);
   void onVrData(const io_msgs2::msg::VrData::SharedPtr msg);
@@ -62,11 +63,11 @@ class OmniHandO10Rs485BridgeNode : public rclcpp::Node {
   uint8_t hand_device_id_{1};
   bool enable_left_{true};
   bool enable_right_{true};
-  bool enable_vibration_feedback_{true};
+  bool enable_vibration_feedback_{false};
   std::string vibration_topic_{"/observation/hands/vibration_feedback"};
   double vibration_rate_hz_{10.0};
   std::string hand_joint_state_topic_{"/observation/hands/joint_states"};
-  double hand_joint_state_rate_hz_{20.0};
+  double hand_joint_state_rate_hz_{30.0};
   std::string hand_trigger_topic_{"/observation/hands/triggers"};
   bool ignore_placeholder_finger_cmd_{true};
   double placeholder_joint_threshold_{0.05};

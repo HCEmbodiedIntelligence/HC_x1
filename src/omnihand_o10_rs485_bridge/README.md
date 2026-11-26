@@ -1,6 +1,6 @@
 # OmniHand O10 RS485 桥接
 
-基于 `~/examples/main_rs485_ros2.cc` 重构，使用 **AGILINK OmniHand2025 SDK**（`createHandByRs485`）对接 io_teleop 外骨骼手指指令，并保留触觉震动反馈。
+基于 `~/examples/main_rs485_ros2.cc` 重构，使用 **AGILINK OmniHand2025 SDK**（`createHandByRs485`）对接 io_teleop 外骨骼手指指令，默认关闭触觉震动反馈以保持 30 Hz 手部关节反馈（可按需通过参数开启）。
 
 ## 硬件
 
@@ -64,11 +64,11 @@ ros2 launch omnihand_o10_rs485_bridge omnihand_o10_rs485_bridge.launch.py \
 | 订阅 | `/action/left_hand/joint_states` | 左手 10 关节 rad |
 | 订阅 | `/action/right_hand/joint_states` | 右手 10 关节 rad |
 | 订阅 | `/control/vr/io_data` | 可选扳机模式：左右中指（握把）扳机分别控制左右手 |
-| 发布 | `/observation/hands/vibration_feedback` | 外骨骼震动反馈 `Float64MultiArray[10]`（0–4 右手五指，5–9 左手五指，范围 0–10） |
-| 发布 | `/observation/hands/joint_states` | `JointState`，实际反馈换算的 20 个主动关节角（右 10 + 左 10，rad） |
+| 发布 | `/observation/hands/vibration_feedback` | 可选（默认关闭）：外骨骼震动反馈 `Float64MultiArray[10]`（0–4 右手五指，5–9 左手五指，范围 0–10），需 `enable_vibration_feedback:=true` 开启 |
+| 发布 | `/observation/hands/joint_states` | `JointState`，实际反馈换算的 20 个主动关节角（右 10 + 左 10，rad），默认 **30 Hz**，仅在已启用灵巧手均收到新的完整 10 轴回包后发布 |
 | 发布 | `/observation/hands/triggers` | 仅扳机直控模式；`PoseArray`，`poses[0]=左`、`poses[1]=右` |
 
-外骨骼关节 rad 经映射表线性插值到电机位置 0–4096（对齐 `main_rs485_ros2.cc`），**100 Hz（10ms）** 周期下发 `SetAllJointMotorPosi`。触觉通过 `GetTactileSensorData` 读取，默认 **10 Hz** 发布到 `/observation/hands/vibration_feedback`（**BEST_EFFORT**）。
+外骨骼关节 rad 经映射表线性插值到电机位置 0–4096（对齐 `main_rs485_ros2.cc`），**100 Hz（10ms）** 周期下发 `SetAllJointMotorPosi`；初始化完成且尚未收到有效手指指令时，自动通过 `GetAllJointMotorPosi` 只读轮询实际位置。实际手指关节状态默认 **30 Hz** 发布到 `/observation/hands/joint_states`，仅在所有已启用手均收到新的完整 10 轴回包后才发布，避免重复发布旧缓存。触觉通过 `GetTactileSensorData` 读取，默认关闭（`enable_vibration_feedback:=false`），避免同步串口读取阻塞主循环；按需开启时默认 **10 Hz** 发布到 `/observation/hands/vibration_feedback`（**BEST_EFFORT**）。
 
 ## 参数
 
@@ -78,11 +78,11 @@ ros2 launch omnihand_o10_rs485_bridge omnihand_o10_rs485_bridge.launch.py \
 | `right_uart_port` | `/dev/ttyTHS0` | 右手串口 |
 | `uart_baudrate` | `460800` | 波特率 |
 | `hand_device_id` | `1` | RS485 设备 ID |
-| `enable_vibration_feedback` | `true` | 是否发布外骨骼震动反馈 |
+| `enable_vibration_feedback` | `false` | 是否开启触觉轮询并发布外骨骼震动反馈（默认关闭以保持 30 Hz 手关节反馈） |
 | `vibration_topic` | `/observation/hands/vibration_feedback` | 震动反馈话题 |
-| `vibration_rate_hz` | `10.0` | 触觉发布频率（Hz） |
+| `vibration_rate_hz` | `10.0` | 触觉发布频率（Hz，仅开启触觉时生效） |
 | `hand_joint_state_topic` | `/observation/hands/joint_states` | 实际手指关节状态话题 |
-| `hand_joint_state_rate_hz` | `20.0` | 实际手指关节状态发布频率（Hz） |
+| `hand_joint_state_rate_hz` | `30.0` | 实际手指关节状态发布频率（Hz） |
 | `hand_trigger_topic` | `/observation/hands/triggers` | 标准 `geometry_msgs/msg/PoseArray` 中指扳机话题 |
 | `ignore_placeholder_finger_cmd` | `true` | 忽略 TeleXperience 全零占位指令 |
 | `enable_vr_trigger_control` | `false` | 启用 VR 中指（握把）扳机线性控制；启用后屏蔽标准手指命令 |

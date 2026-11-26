@@ -40,14 +40,14 @@ OmniHandO10Rs485BridgeNode::OmniHandO10Rs485BridgeNode()
   enable_left_ = declare_parameter<bool>("enable_left", true);
   enable_right_ = declare_parameter<bool>("enable_right", true);
   enable_vibration_feedback_ =
-      declare_parameter<bool>("enable_vibration_feedback", true);
+      declare_parameter<bool>("enable_vibration_feedback", false);
   vibration_topic_ = declare_parameter<std::string>(
       "vibration_topic", "/observation/hands/vibration_feedback");
   vibration_rate_hz_ = declare_parameter<double>("vibration_rate_hz", 10.0);
   hand_joint_state_topic_ = declare_parameter<std::string>(
       "hand_joint_state_topic", "/observation/hands/joint_states");
   hand_joint_state_rate_hz_ =
-      declare_parameter<double>("hand_joint_state_rate_hz", 20.0);
+      declare_parameter<double>("hand_joint_state_rate_hz", 30.0);
   hand_trigger_topic_ = declare_parameter<std::string>(
       "hand_trigger_topic", "/observation/hands/triggers");
   ignore_placeholder_finger_cmd_ =
@@ -77,6 +77,10 @@ OmniHandO10Rs485BridgeNode::OmniHandO10Rs485BridgeNode()
   }
   if (hand_joint_state_rate_hz_ <= 0.0) {
     throw std::invalid_argument("hand_joint_state_rate_hz must be positive");
+  }
+  if (enable_vibration_feedback_ && vibration_rate_hz_ <= 0.0) {
+    throw std::invalid_argument(
+        "vibration_rate_hz must be positive when enable_vibration_feedback is true");
   }
 
   right_.finger_range = rightFingerRange();
@@ -171,7 +175,8 @@ OmniHandO10Rs485BridgeNode::OmniHandO10Rs485BridgeNode()
 
   RCLCPP_INFO(
       get_logger(), "OmniHand O10 RS485 bridge ready (100 Hz ctrl%s%s)",
-      enable_vibration_feedback_ ? ", vibration feedback ON" : "",
+      enable_vibration_feedback_ ? ", vibration feedback ON"
+                                 : ", vibration feedback OFF",
       enable_vr_trigger_control_ ? ", VR trigger control ON" : "");
   if (enable_vr_trigger_control_) {
     RCLCPP_INFO(get_logger(),
@@ -223,15 +228,36 @@ void OmniHandO10Rs485BridgeNode::sendPositions(HandController &ctrl) {
     return;
   }
   if (ctrl.finger_directions.size() != 10) {
+    readPositions(ctrl);
     return;
   }
-  const auto feedback = ctrl.hand->SetAllJointMotorPosi(
-      fingerDirectionsToMotorPos(ctrl.finger_directions));
-  if (feedback.size() == 10) {
-    ctrl.actual_motor_positions = feedback;
-  } else {
+  try {
+    if (!recordMotorPositionFeedback(
+            ctrl.feedback,
+            ctrl.hand->SetAllJointMotorPosi(
+                fingerDirectionsToMotorPos(ctrl.finger_directions)))) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+                           "灵巧手位置下发未返回完整的 10 轴实际反馈");
+    }
+  } catch (const std::exception &e) {
     RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
-                         "灵巧手位置下发未返回完整的 10 轴实际反馈");
+                         "灵巧手位置下发失败: %s", e.what());
+  }
+}
+
+void OmniHandO10Rs485BridgeNode::readPositions(HandController &ctrl) {
+  if (!ctrl.enabled || !ctrl.init_done || !ctrl.hand) {
+    return;
+  }
+  try {
+    if (!recordMotorPositionFeedback(ctrl.feedback,
+                                     ctrl.hand->GetAllJointMotorPosi())) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+                           "灵巧手位置读取未返回完整的 10 轴实际反馈");
+    }
+  } catch (const std::exception &e) {
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+                         "灵巧手位置读取失败: %s", e.what());
   }
 }
 
@@ -357,16 +383,17 @@ void OmniHandO10Rs485BridgeNode::onVrData(
 }
 
 void OmniHandO10Rs485BridgeNode::onHandJointStateTimer() {
-  if (right_.actual_motor_positions.empty() &&
-      left_.actual_motor_positions.empty()) {
+  if (!canPublishHandJointState(right_.enabled, right_.feedback, left_.enabled,
+                                left_.feedback)) {
     return;
   }
 
   sensor_msgs::msg::JointState msg;
   msg.header.stamp = now();
 
-  auto append_hand = [this, &msg](
-                         const HandController &ctrl,
+  bool conversion_ok = true;
+  auto append_hand = [this, &msg, &conversion_ok](
+                         HandController &ctrl,
                          agilink::omnihand::o10::OmniHand2025Solver &solver,
                          const std::vector<FingerMapping> &mapping) {
     std::vector<std::string> names;
@@ -375,21 +402,22 @@ void OmniHandO10Rs485BridgeNode::onHandJointStateTimer() {
       names.push_back(item.joint_names.front());
     }
     msg.name.insert(msg.name.end(), names.begin(), names.end());
-    if (!ctrl.enabled || ctrl.actual_motor_positions.size() != 10) {
+    if (!ctrl.enabled) {
       msg.position.insert(msg.position.end(), 10,
                           std::numeric_limits<double>::quiet_NaN());
       return;
     }
-    const std::vector<int> motor_positions(ctrl.actual_motor_positions.begin(),
-                                           ctrl.actual_motor_positions.end());
+    const std::vector<int> motor_positions(
+        ctrl.feedback.actual_motor_positions.begin(),
+        ctrl.feedback.actual_motor_positions.end());
     const auto joint_positions =
         solver.ActuatorInput2ActiveJointPos(motor_positions);
-    if (joint_positions.size() == 10) {
+    if (isCompleteFiniteJointPositions(joint_positions)) {
       msg.position.insert(msg.position.end(), joint_positions.begin(),
                           joint_positions.end());
     } else {
-      msg.position.insert(msg.position.end(), 10,
-                          std::numeric_limits<double>::quiet_NaN());
+      conversion_ok = false;
+      ctrl.feedback.published_feedback_count = ctrl.feedback.feedback_count;
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
                            "灵巧手实际电机位置转换关节角失败");
     }
@@ -398,7 +426,16 @@ void OmniHandO10Rs485BridgeNode::onHandJointStateTimer() {
   // 与 TeleXperience 现有双臂/触觉顺序一致：右手 10 轴在前，左手 10 轴在后。
   append_hand(right_, right_solver_, right_.finger_range);
   append_hand(left_, left_solver_, left_.finger_range);
+  if (!conversion_ok) {
+    return;
+  }
   hand_joint_state_pub_->publish(msg);
+  if (right_.enabled) {
+    right_.feedback.published_feedback_count = right_.feedback.feedback_count;
+  }
+  if (left_.enabled) {
+    left_.feedback.published_feedback_count = left_.feedback.feedback_count;
+  }
 }
 
 void OmniHandO10Rs485BridgeNode::updateVrTriggerControl() {
