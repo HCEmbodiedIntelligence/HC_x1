@@ -8,7 +8,7 @@ fi
 set +u
 source /opt/ros/humble/setup.bash
 set -u
-export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-14}"
+export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-13}"
 
 status=0
 check_topic() {

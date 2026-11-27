@@ -8,9 +8,6 @@ import os
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import JointState
-from std_msgs.msg import Bool
 
 try:
     from rclpy._rclpy_pybind11 import RCLError
@@ -18,48 +15,14 @@ except ImportError:
     RCLError = Exception
 
 
-def latest_qos(reliability: ReliabilityPolicy) -> QoSProfile:
-    """Keep only the newest control sample so stale frames cannot accumulate."""
-    return QoSProfile(
-        reliability=reliability,
-        history=HistoryPolicy.KEEP_LAST,
-        depth=1,
-    )
-
 
 class HcX1ControlAdapter(Node):
-    """Bridge the remaining private whole-body state without camera callbacks."""
+    """Keep the process boundary without creating retired topic endpoints."""
 
     def __init__(self) -> None:
         super().__init__("hc_x1_control_adapter")
-
-        latest_reliable = latest_qos(ReliabilityPolicy.RELIABLE)
-        latest_best_effort = latest_qos(ReliabilityPolicy.BEST_EFFORT)
-
-        # Robot feedback stays reliable for the IK subscribers, while
-        # KEEP_LAST(1) prevents network jitter from delivering an old backlog.
-        self.hardware_ready_pub = self.create_publisher(
-            Bool, "/status/hardware/ready", latest_reliable
-        )
-        self.create_subscription(
-            Bool,
-            "/io_teleop/hardware_ready",
-            self.hardware_ready_pub.publish,
-            latest_reliable,
-        )
-
-        self.joint_state_pub = self.create_publisher(
-            JointState, "/observation/joint_states", latest_reliable
-        )
-        self.create_subscription(
-            JointState,
-            "/io_teleop/joint_states",
-            self.joint_state_pub.publish,
-            latest_best_effort,
-        )
-
         self.get_logger().info(
-            "HC X1 state adapter ready: latest-only whole-body state bridge"
+            "Legacy control bridges disabled; hardware drivers use standard topics directly"
         )
 
 

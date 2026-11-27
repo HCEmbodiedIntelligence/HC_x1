@@ -11,7 +11,15 @@ else
   TELEOP_WS="$(cd "${PACKAGE_SOURCE}/../.." && pwd)"
 fi
 
-FASTDDS_PROFILE="${HC_D405_FASTDDS_PROFILE:-${PACKAGE_SOURCE}/config/fastdds_camera_mtu_safe.xml}"
+if [[ -n "${HC_D405_FASTDDS_PROFILE:-}" ]]; then
+  FASTDDS_PROFILE="${HC_D405_FASTDDS_PROFILE}"
+elif [[ -n "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" && -f "${FASTRTPS_DEFAULT_PROFILES_FILE}" ]]; then
+  FASTDDS_PROFILE="${FASTRTPS_DEFAULT_PROFILES_FILE}"
+elif [[ -f "${HOME}/shm_profile.xml" ]]; then
+  FASTDDS_PROFILE="${HOME}/shm_profile.xml"
+else
+  FASTDDS_PROFILE="${PACKAGE_SOURCE}/config/fastdds_camera_mtu_safe.xml"
+fi
 LOCK_FILE="${HC_D405_LOCK_FILE:-/tmp/hc_d405_stereo_camera.lock}"
 PRESENCE_CONFIG="${HC_D405_CAMERA_PRESENCE_CONFIG:-${PACKAGE_SOURCE}/config/camera_presence.env}"
 

@@ -244,9 +244,8 @@ preflight() {
   fi
 
   if [[ "${ENABLE_CAMERA}" == true ]]; then
-    if systemctl is-active --quiet watchdog-camera-driver.service 2>/dev/null; then
-      log "警告: watchdog-camera-driver.service 正在运行，与脚本内 camera_driver 可能冲突"
-      log "建议: sudo systemctl stop watchdog-camera-driver.service"
+    if ! systemctl is-active --quiet watchdog-camera-driver.service 2>/dev/null; then
+      log "提示: watchdog-camera-driver.service 未运行，若需头部相机请启动看门狗: sudo systemctl start watchdog-camera-driver.service"
     fi
   fi
 
@@ -255,7 +254,7 @@ preflight() {
   then
     log "检测到旧 camera_bridge 进程，正在自动重启刷新..."
     pkill -f "camera_bridge.launch.py" 2>/dev/null || true
-    pkill -f "camera_driver" 2>/dev/null || true
+    # camera_driver is managed by external watchdog-camera-driver.service; do not kill it
     pkill -f "image_jpeg_compressor" 2>/dev/null || true
     pkill -f "depth_png_compressor" 2>/dev/null || true
     pkill -f "camera_calibration_json_bridge" 2>/dev/null || true
@@ -312,10 +311,8 @@ if [[ "${ENABLE_D405}" == true ]]; then
 fi
 
 log "已全部启动: ${STARTED[*]}"
-log "验证: ros2 topic hz /io_teleop/joint_states"
-log "验证: ros2 topic hz /io_teleop/camera_head/color"
-log "验证: ros2 topic hz /io_teleop/camera_d405_left/color/compressed"
-log "验证: ros2 topic hz /io_teleop/camera_d405_right/color/compressed"
+log "验证: ros2 topic hz /observation/joint_states"
+log "验证: ros2 topic hz /observation/cameras/head/color/compressed"
 log "按 Ctrl+C 停止全部进程"
 
 while true; do

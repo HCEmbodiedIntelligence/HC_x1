@@ -467,7 +467,11 @@ void CameraBerxel::processDepthFrame(const FrameCopy& frame)
         auto compressed = std::make_unique<sensor_msgs::msg::CompressedImage>();
         compressed->header = msg.header;
         compressed->format = msg.encoding + "; png";
-        const std::vector<int> params{cv::IMWRITE_PNG_COMPRESSION, 0};
+        // Level 0 wraps the full 16-bit frame almost uncompressed (~513 KB at
+        // 640x400), which makes DDS and MCAP recording move ~15 MB/s.  Level 1
+        // stays lossless while reducing a representative X1 frame to ~109 KB;
+        // its measured encode time remains well below the 33 ms frame period.
+        const std::vector<int> params{cv::IMWRITE_PNG_COMPRESSION, 1};
         if(cv::imencode(".png", image, compressed->data, params))
             direct_depth_pub_->publish(std::move(compressed));
     }

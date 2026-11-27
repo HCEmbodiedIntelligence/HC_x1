@@ -1,7 +1,36 @@
 import math
 import unittest
 
-from hc_x1.command_smoothing import JointTrajectorySmoother, SmoothingLimits
+from hc_x1.command_smoothing import (
+    JointTrajectorySmoother,
+    SmoothingLimits,
+    command_stream_state,
+    disabled_joints_for_launch,
+)
+
+
+def test_command_stream_gap_holds_before_hard_stop():
+    assert command_stream_state(0.10, 0.15, 0.35) == "fresh"
+    assert command_stream_state(0.20, 0.15, 0.35) == "hold"
+    assert command_stream_state(0.35, 0.15, 0.35) == "hold"
+    assert command_stream_state(0.36, 0.15, 0.35) == "stop"
+
+
+def test_read_only_launch_groups_are_excluded_from_smoothing():
+    groups = {
+        "left_arm": ["L1", "L2"],
+        "right_arm": ["R1", "R2"],
+        "waist": ["W1"],
+    }
+    assert disabled_joints_for_launch(
+        ["left_arm_control:=false", "waist_control:=false"], groups
+    ) == {"L1", "L2", "W1"}
+    assert disabled_joints_for_launch(
+        ["arms_control:=false", "left_arm_control:=true"], groups
+    ) == {"L1", "L2", "R1", "R2"}
+    assert disabled_joints_for_launch(
+        ["left_arm_control:=false", "left_arm_control:=true"], groups
+    ) == set()
 
 
 class JointTrajectorySmootherTests(unittest.TestCase):
@@ -60,6 +89,28 @@ class JointTrajectorySmootherTests(unittest.TestCase):
         pos, vel = self.smoother.step(['j1', 'j2'], [-0.4, 0.4], 0.01)
         self.assertAlmostEqual(pos[0], -0.5 + vel[0] * 0.01)
         self.assertAlmostEqual(pos[1], 0.3 + vel[1] * 0.01)
+
+    def test_feedback_divergence_detection_does_not_reset_active_trajectory(self):
+        self.smoother.reset(
+            ["stable", "lagging"],
+            [1.0, 1.0],
+            feedback={"stable": 0.0, "lagging": 0.0},
+        )
+        self.smoother.step(["stable", "lagging"], [1.0, 1.0], 0.02)
+        stable_position = self.smoother.positions["stable"]
+        stable_velocity = self.smoother.velocities["stable"]
+
+        changed = self.smoother.divergent_joints(
+            ["stable", "lagging"],
+            {"stable": stable_position, "lagging": -1.0},
+            0.5,
+        )
+
+        self.assertEqual(changed, ["lagging"])
+        self.assertEqual(self.smoother.positions["stable"], stable_position)
+        self.assertEqual(self.smoother.velocities["stable"], stable_velocity)
+        self.assertEqual(self.smoother.positions["lagging"], stable_position)
+        self.assertEqual(self.smoother.velocities["lagging"], stable_velocity)
 
     def test_invalid_inputs_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "equal length"):

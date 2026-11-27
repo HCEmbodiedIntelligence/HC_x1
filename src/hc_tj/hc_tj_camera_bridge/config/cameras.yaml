@@ -1,27 +1,34 @@
-# camera_driver 原始彩色话题 -> io_teleop CompressedImage (MJPEG/jpeg)
+# 复用 /home/niic/Programs/ROS2_WS 原始话题 -> 直通输出至 /observation/* CompressedImage
 # 相机启用列表由 HC_X1_CAMERA_CONFIG_DIR/camera_config.yaml 提供。
 
 camera_bridge_head:
   ros__parameters:
     input_topic: "/cameras/eye/color"
-    output_topic: "/io_teleop/camera_head/color"
+    output_topic: "/observation/cameras/head/color/compressed"
     jpeg_quality: 80
     output_format: "jpeg"
 
 camera_bridge_head_depth:
   ros__parameters:
     input_topic: "/cameras/eye/depth"
-    output_topic: "/io_teleop/camera_head/depth"
+    output_topic: "/observation/cameras/head/depth/compressed"
     # Fast NEON + libdeflate level 1 with PNG Sub filter keeps 16-bit depth
     # lossless (~3 ms on Jetson Orin) while shrinking payload ~4.5x (~110 KB)
     # to eliminate DDS/MCAP bandwidth spikes.
     png_compression: 1
 
+camera_bridge_overhead:
+  ros__parameters:
+    input_topic: "/cameras/Bfront/color"
+    output_topic: "/observation/cameras/overhead/color/compressed"
+    jpeg_quality: 80
+    output_format: "jpeg"
+
 camera_bridge_head_calibration:
   ros__parameters:
     input_topic: "/cameras/eye/param"
-    output_topic: "/io_teleop/camera_head/calibration"
-    robot_extrinsics_topic: "/io_teleop/camera_head/extrinsics"
+    output_topic: "/observation/cameras/head/calibration"
+    robot_extrinsics_topic: "/observation/cameras/head/extrinsics"
     publish_rate_hz: 2.0
     schema: "hc_camera_calibration/v1"
     robot_extrinsics_schema: "hc_robot_camera_extrinsics/v1"

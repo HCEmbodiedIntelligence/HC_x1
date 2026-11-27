@@ -9,21 +9,20 @@ from launch_ros.actions import Node
 def generate_launch_description():
     pkg_share = get_package_share_directory("hc_tj_camera_bridge")
     config_path = os.path.join(pkg_share, "config", "cameras.yaml")
-    domain_id = os.environ.get("ROS_DOMAIN_ID", "14")
-    localhost_only = os.environ.get("ROS_LOCALHOST_ONLY", "0")
-
-    camera_driver = Node(
-        package="camera_driver",
-        executable="camera_driver",
-        name="hc_tj_camera_driver",
-        output="screen",
-        emulate_tty=True,
-        additional_env={
-            "ROS_DOMAIN_ID": domain_id,
-            "ROS_LOCALHOST_ONLY": localhost_only,
-        },
+    # Scope the transport profile to the high-bandwidth head image reader.
+    # Inherit the existing domain; control and the external driver keep their
+    # own participant settings. KEEP_LAST(1) still bounds image age.
+    head_dds_profile = os.environ.get(
+        "HC_X1_HEAD_CAMERA_DDS_PROFILE",
+        os.path.join(pkg_share, "config", "camera_bridge_transport.xml"),
     )
+    domain_id = os.environ.get("ROS_DOMAIN_ID", "13")
+    localhost_only = os.environ.get("ROS_LOCALHOST_ONLY", "0")
+    head_video_only = os.environ.get(
+        "HC_X1_HEAD_VIDEO_ONLY", "0"
+    ).strip().lower() in {"1", "true", "yes", "on"}
 
+    # 注: 不再单独启动 camera_driver，直接复用 /home/niic/Programs/ROS2_WS 外部看门狗驱动的话题
     head_compressor = Node(
         package="hc_tj_camera_bridge",
         executable="image_jpeg_compressor",
@@ -33,6 +32,8 @@ def generate_launch_description():
         additional_env={
             "ROS_DOMAIN_ID": domain_id,
             "ROS_LOCALHOST_ONLY": localhost_only,
+            "FASTRTPS_DEFAULT_PROFILES_FILE": head_dds_profile,
+            "FASTDDS_DEFAULT_PROFILES_FILE": head_dds_profile,
         },
     )
 
@@ -40,6 +41,22 @@ def generate_launch_description():
         package="hc_tj_camera_bridge",
         executable="depth_png_compressor",
         name="camera_bridge_head_depth",
+        output="screen",
+        parameters=[config_path],
+        additional_env={
+            "ROS_DOMAIN_ID": domain_id,
+            "ROS_LOCALHOST_ONLY": localhost_only,
+            # Depth carries full 16-bit frames; use the same isolated large-image
+            # transport as color instead of inheriting the legacy DDS defaults.
+            "FASTRTPS_DEFAULT_PROFILES_FILE": head_dds_profile,
+            "FASTDDS_DEFAULT_PROFILES_FILE": head_dds_profile,
+        },
+    )
+
+    overhead_compressor = Node(
+        package="hc_tj_camera_bridge",
+        executable="image_jpeg_compressor",
+        name="camera_bridge_overhead",
         output="screen",
         parameters=[config_path],
         additional_env={
@@ -60,26 +77,37 @@ def generate_launch_description():
         },
     )
 
-    return LaunchDescription(
-        [
-            LogInfo(
-                msg=[
-                    "[hc_tj_camera_bridge] ROS_DOMAIN_ID=",
-                    domain_id,
-                    ", ROS_LOCALHOST_ONLY=",
-                    localhost_only,
-                ]
-            ),
+    actions = [
+        LogInfo(
+            msg=[
+                "[hc_tj_camera_bridge] ROS_DOMAIN_ID=",
+                domain_id,
+                ", ROS_LOCALHOST_ONLY=",
+                localhost_only,
+            ]
+        ),
+        LogInfo(
+            msg=(
+                "[hc_tj_camera_bridge] reuse external camera_driver -> direct to "
+                "/observation/cameras/head/color/compressed, /observation/cameras/head/depth/compressed, "
+                "/observation/cameras/head/calibration & extrinsics"
+            )
+        ),
+        head_compressor,
+        overhead_compressor,
+        head_calibration_bridge,
+    ]
+
+    if not head_video_only:
+        actions.append(head_depth_relay)
+    else:
+        actions.append(
             LogInfo(
                 msg=(
-                    "[hc_tj_camera_bridge] camera_driver -> /cameras/eye/color -> "
-                    "/io_teleop/camera_head/color; /cameras/eye/depth -> "
-                    "/io_teleop/camera_head/depth (16-bit PNG); /cameras/eye/param -> "
-                    "/io_teleop/camera_head/calibration (versioned JSON); robot-camera "
-                    "static transforms -> /io_teleop/camera_head/extrinsics (versioned JSON)"
+                    "[hc_tj_camera_bridge] HC_X1_HEAD_VIDEO_ONLY=1: "
+                    "skip head depth PNG compression to prioritize color video"
                 )
-            ),
-            camera_driver,
-            head_calibration_bridge,
-        ]
-    )
+            )
+        )
+
+    return LaunchDescription(actions)

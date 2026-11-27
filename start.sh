@@ -47,6 +47,9 @@ fi
 mkdir -p "${LOG_DIR}"
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-13}"
 export ROS_LOCALHOST_ONLY="${ROS_LOCALHOST_ONLY:-0}"
+if [[ -z "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" && -f "${HOME}/shm_profile.xml" ]]; then
+  export FASTRTPS_DEFAULT_PROFILES_FILE="${HOME}/shm_profile.xml"
+fi
 export PYTHONUNBUFFERED=1
 export PYTHONPATH="${PROJECT_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
 export MARVIN_SDK_PATH="${MARVIN_SDK_PATH:-${PROJECT_ROOT}/vendor/marvin}"
@@ -98,20 +101,20 @@ setsid /usr/bin/python3 -u "${PROJECT_ROOT}/hc_x1/control_adapter.py" \
   >"${LOG_DIR}/control_adapter.log" 2>&1 &
 PIDS+=("$!")
 
-if [[ " ${DRIVER_ARGS[*],,} " != *" --no-camera "* ]] &&
-   [[ " ${DRIVER_ARGS[*],,} " != *" camera:=false "* ]] &&
-   [[ " ${DRIVER_ARGS[*],,} " != *" camera:=0 "* ]] &&
-   [[ " ${DRIVER_ARGS[*],,} " != *" camera:=no "* ]] &&
-   [[ " ${DRIVER_ARGS[*],,} " != *" camera:=off "* ]]; then
-  log "启动 X1 独立压缩相机话题适配..."
+if [[ -n "${HC_CUSTOM_CAMERA_INPUT:-}" ]]; then
+  log "启动 X1 自定义相机话题适配..."
   setsid /usr/bin/python3 -u "${PROJECT_ROOT}/hc_x1/camera_adapter.py" \
     >"${LOG_DIR}/camera_adapter.log" 2>&1 &
   PIDS+=("$!")
+else
+  # 头部与D405相机已由 C++ 压缩节点直通发布至 /observation/*（不再需要 hc_x1/camera_adapter.py 二次中转）
+  :
 fi
 
 log "启动 X1 100 Hz 关节命令平滑节点..."
-# Keep the fixed-rate smoother off the EtherCAT core; deployment can override
-# the isolated CPU or set HC_X1_SMOOTHER_CPU=off on another host.
+# CPU 1 is owned by the EtherCAT real-time task. Keep the Python smoother on
+# the other isolated core so camera/dashboard load cannot delay its 100 Hz
+# command callback long enough to trigger a false input timeout.
 SMOOTHER_CPU="${HC_X1_SMOOTHER_CPU:-3}"
 SMOOTHER_COMMAND=(/usr/bin/python3 -u
   "${PROJECT_ROOT}/hc_x1/joint_command_smoother.py"

@@ -657,24 +657,35 @@ void HcTjMarvinBridgeNode::publish_hardware_ready(bool ready) {
 }
 
 void HcTjMarvinBridgeNode::setup_io_teleop_interfaces() {
+  const std::string joint_states_topic =
+      this->declare_parameter<std::string>("joint_states_topic", "/observation/joint_states");
+  const std::string ee_poses_topic =
+      this->declare_parameter<std::string>("ee_poses_topic", "/observation/ee_poses");
+  const std::string ee_wrench_topic =
+      this->declare_parameter<std::string>("ee_wrench_topic", "/observation/ee_wrenches");
+  const std::string joint_cmd_topic =
+      this->declare_parameter<std::string>("joint_cmd_topic", "/control/joint_cmd");
+  const std::string hardware_ready_topic =
+      this->declare_parameter<std::string>("hardware_ready_topic", "/status/hardware/ready");
+
   joint_state_pub_ =
-      this->create_publisher<sensor_msgs::msg::JointState>("/io_teleop/joint_states", 10);
+      this->create_publisher<sensor_msgs::msg::JointState>(joint_states_topic, 10);
   ee_pose_pub_ = this->create_publisher<geometry_msgs::msg::PoseArray>(
-      "/io_teleop/state_ee_poses", 10);
+      ee_poses_topic, 10);
   ee_wrench_pub_ = this->create_publisher<std_msgs::msg::Float64MultiArray>(
-      "/io_teleop/state_ee_wrenches", 10);
+      ee_wrench_topic, 10);
   joint_cmd_sub_ = this->create_subscription<sensor_msgs::msg::JointState>(
-      "/io_teleop/joint_cmd", 10,
+      joint_cmd_topic, 10,
       std::bind(&HcTjMarvinBridgeNode::joint_cmd_callback, this, std::placeholders::_1));
   reset_service_ = this->create_service<std_srvs::srv::Trigger>(
-      "io_teleop_reset_robot",
+      "reset_robot",
       std::bind(&HcTjMarvinBridgeNode::reset_service_callback, this, std::placeholders::_1,
                 std::placeholders::_2));
   rclcpp::QoS ready_qos(rclcpp::KeepLast(1));
   ready_qos.reliable();
   ready_qos.transient_local();
   hardware_ready_pub_ = this->create_publisher<std_msgs::msg::Bool>(
-      "/io_teleop/hardware_ready", ready_qos);
+      hardware_ready_topic, ready_qos);
   publish_hardware_ready(false);
 }
 
@@ -1100,6 +1111,10 @@ void HcTjMarvinBridgeNode::joint_cmd_callback(
     return;
   }
 
+  // Build from the last submitted targets. A skipped frame must not become
+  // the source of cached positions in a later partial command.
+  auto cmd_a = cmd_arm_deg_left_;
+  auto cmd_b = cmd_arm_deg_right_;
   for (size_t i = 0; i < msg->name.size(); ++i) {
     if (waist_joint_set_.count(msg->name[i]) > 0) {
       continue;  // 腰部已在 latch_waist_target 里处理，走 Redis 而非 Marvin SDK
@@ -1117,28 +1132,29 @@ void HcTjMarvinBridgeNode::joint_cmd_callback(
     }
     const double angle_deg = msg->position[i] * kRad2Deg;
     if (side == "left" && left_arm_control_enabled_) {
-      cmd_arm_deg_left_[static_cast<size_t>(idx)] = angle_deg;
+      cmd_a[static_cast<size_t>(idx)] = angle_deg;
     } else if (side == "right" && right_arm_control_enabled_) {
-      cmd_arm_deg_right_[static_cast<size_t>(idx)] = angle_deg;
+      cmd_b[static_cast<size_t>(idx)] = angle_deg;
     }
   }
 
-  double cmd_a[7]{};
-  double cmd_b[7]{};
-  for (int i = 0; i < 7; ++i) {
-    cmd_a[i] = cmd_arm_deg_left_[static_cast<size_t>(i)];
-    cmd_b[i] = cmd_arm_deg_right_[static_cast<size_t>(i)];
-  }
-
   std::lock_guard<std::mutex> lock(sdk_mutex_);
-  OnClearSet();
-  if (left_arm_control_enabled_) {
-    OnSetJointCmdPos_A(cmd_a);
+  // OnClearSet returns false while the SDK's UDP worker still owns the
+  // previous packet. Appending here would mutate that in-flight packet.
+  if (!OnClearSet()) {
+    RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+                         "Marvin SDK 上一帧仍待发送，本帧不追加，等待下一条实时目标");
+    return;
   }
-  if (right_arm_control_enabled_) {
-    OnSetJointCmdPos_B(cmd_b);
+  if ((left_arm_control_enabled_ && !OnSetJointCmdPos_A(cmd_a.data())) ||
+      (right_arm_control_enabled_ && !OnSetJointCmdPos_B(cmd_b.data())) ||
+      !OnSetSend()) {
+    RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+                         "Marvin SDK 未接受本帧关节目标");
+    return;
   }
-  OnSetSend();
+  cmd_arm_deg_left_ = cmd_a;
+  cmd_arm_deg_right_ = cmd_b;
 }
 
 // 腰部不像双臂那样由桥接插值：把目标交给控制器的 servoJ 伺服线程，

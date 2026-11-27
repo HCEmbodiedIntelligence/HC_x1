@@ -8,7 +8,7 @@ cameras:
     send_chassis_depth: false
     expos_us: 1000
     expos_gain: 100
-    pointcloud_type: 1  # 0: 无需点云, 1: 普通点云, 2: 彩色点云
+    pointcloud_type: 0
     qos: "best_effort"
     width: 640  # 可选: "640x400" 或 "1280x800"
     height: 400
@@ -55,7 +55,7 @@ cameras:
   Bfront:
     id: "2.3.2"
     type: "angstrong"
-    enabled: true
+    enabled: false
     param_in_file: true
     send_chassis_depth: true
     expos_us: 1000

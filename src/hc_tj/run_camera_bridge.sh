@@ -7,7 +7,15 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TELEOP_WS="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 ANGSTRONG_SDK="${ANGSTRONG_SDK_LIBRARY:-${TELEOP_WS}/vendor/angstrong}"
 BERXEL_SDK="${BERXEL_SDK_LIBRARY:-${TELEOP_WS}/vendor/berxel}"
-FASTDDS_PROFILE="${HC_TJ_FASTDDS_PROFILE:-${SCRIPT_DIR}/hc_tj_camera_bridge/config/fastdds_camera_mtu_safe.xml}"
+if [[ -n "${HC_TJ_FASTDDS_PROFILE:-}" ]]; then
+  FASTDDS_PROFILE="${HC_TJ_FASTDDS_PROFILE}"
+elif [[ -n "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" && -f "${FASTRTPS_DEFAULT_PROFILES_FILE}" ]]; then
+  FASTDDS_PROFILE="${FASTRTPS_DEFAULT_PROFILES_FILE}"
+elif [[ -f "${HOME}/shm_profile.xml" ]]; then
+  FASTDDS_PROFILE="${HOME}/shm_profile.xml"
+else
+  FASTDDS_PROFILE="${SCRIPT_DIR}/hc_tj_camera_bridge/config/fastdds_camera_mtu_safe.xml"
+fi
 
 require_file() {
   if [[ ! -f "$1" ]]; then
@@ -43,7 +51,7 @@ set -u
 export ANGSTRONG_SDK_LIBRARY="${ANGSTRONG_SDK}"
 export BERXEL_SDK_LIBRARY="${BERXEL_SDK}"
 export LD_LIBRARY_PATH="${ANGSTRONG_SDK}/libs:${BERXEL_SDK}/libs:${LD_LIBRARY_PATH:-}"
-export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-14}"
+export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-13}"
 export ROS_LOCALHOST_ONLY="${ROS_LOCALHOST_ONLY:-0}"
 export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}"
 export FASTRTPS_DEFAULT_PROFILES_FILE="${FASTDDS_PROFILE}"
@@ -51,6 +59,6 @@ export FASTRTPS_DEFAULT_PROFILES_FILE="${FASTDDS_PROFILE}"
 echo "[camera_bridge] HC_X1 工作区: ${TELEOP_WS}"
 echo "[camera_bridge] ROS_DOMAIN_ID=${ROS_DOMAIN_ID}, ROS_LOCALHOST_ONLY=${ROS_LOCALHOST_ONLY}"
 echo "[camera_bridge] FastDDS 配置: ${FASTRTPS_DEFAULT_PROFILES_FILE}"
-echo "[camera_bridge] camera_driver: /cameras/eye/color, /cameras/eye/depth"
-echo "[camera_bridge] io_teleop 输出: /io_teleop/camera_head/color, /io_teleop/camera_head/depth, /io_teleop/camera_head/calibration, /io_teleop/camera_head/extrinsics"
+echo "[camera_bridge] 复用外部 camera_driver: /cameras/eye/color, /cameras/eye/depth"
+echo "[camera_bridge] 直通输出: /observation/cameras/head/color/compressed, /observation/cameras/head/depth/compressed, /observation/cameras/head/calibration & extrinsics"
 exec ros2 launch hc_tj_camera_bridge camera_bridge.launch.py "$@"

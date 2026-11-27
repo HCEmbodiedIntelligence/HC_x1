@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Camera-only bridge from X1 private compressed topics to HC topics."""
+"""Optional custom camera adapter for HC topics.
+
+Head and D405 camera streams are now published directly to
+/observation/cameras/* by C++ compressor nodes, avoiding intermediate
+/io_teleop topics and Python relay overhead.
+"""
 
 from __future__ import annotations
 
@@ -27,76 +32,11 @@ def camera_qos() -> QoSProfile:
 
 
 class HcX1CameraAdapter(Node):
-    """Relay only already-compressed camera frames in an isolated process."""
+    """Optional relay for custom camera streams."""
 
     def __init__(self) -> None:
         super().__init__("hc_x1_camera_adapter")
         qos = camera_qos()
-
-        self.head_color_pub = self.create_publisher(
-            CompressedImage,
-            "/observation/cameras/head/color/compressed",
-            qos,
-        )
-        for topic in (
-            "/io_teleop/camera_head/color/compressed",
-            "/io_teleop/camera_head/color",
-            "/cameras/eye/color/compressed",
-        ):
-            self.create_subscription(
-                CompressedImage, topic, self.head_color_pub.publish, qos
-            )
-
-        self.head_depth_pub = self.create_publisher(
-            CompressedImage,
-            "/observation/cameras/head/depth/compressed",
-            qos,
-        )
-        self.create_subscription(
-            CompressedImage,
-            "/io_teleop/camera_head/depth",
-            self.head_depth_pub.publish,
-            qos,
-        )
-
-        self.overhead_color_pub = self.create_publisher(
-            CompressedImage,
-            "/observation/cameras/overhead/color/compressed",
-            qos,
-        )
-        for topic in (
-            "/cameras/Bfront/color/compressed",
-            "/io_teleop/camera_overhead/color/compressed",
-            "/cameras/overhead/color/compressed",
-        ):
-            self.create_subscription(
-                CompressedImage, topic, self.overhead_color_pub.publish, qos
-            )
-
-        self._relay(
-            "/io_teleop/camera_d405_left/color/compressed",
-            "/observation/cameras/d405_left/color/compressed",
-            "d405_left_color_pub",
-            qos,
-        )
-        self._relay(
-            "/io_teleop/camera_d405_right/color/compressed",
-            "/observation/cameras/d405_right/color/compressed",
-            "d405_right_color_pub",
-            qos,
-        )
-        self._relay(
-            "/io_teleop/camera_d405_left/depth/compressed",
-            "/observation/cameras/d405_left/depth/compressed",
-            "d405_left_depth_pub",
-            qos,
-        )
-        self._relay(
-            "/io_teleop/camera_d405_right/depth/compressed",
-            "/observation/cameras/d405_right/depth/compressed",
-            "d405_right_depth_pub",
-            qos,
-        )
 
         custom_input = os.environ.get("HC_CUSTOM_CAMERA_INPUT", "").strip()
         custom_output = os.environ.get(
@@ -112,7 +52,7 @@ class HcX1CameraAdapter(Node):
             )
 
         self.get_logger().info(
-            "HC X1 camera adapter ready: compressed latest-frame relay only"
+            "HC X1 custom camera adapter ready"
         )
 
     def _relay(
@@ -133,7 +73,7 @@ class HcX1CameraAdapter(Node):
 
 
 def main() -> None:
-    domain_id = int(os.environ.get("ROS_DOMAIN_ID", 14))
+    domain_id = int(os.environ.get("ROS_DOMAIN_ID", 13))
     rclpy.init(domain_id=domain_id)
     node = None
     try:

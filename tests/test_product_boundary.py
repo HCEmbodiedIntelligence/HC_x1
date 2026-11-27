@@ -59,9 +59,7 @@ class ProductBoundaryTests(unittest.TestCase):
         )
         launcher = (self.root / "start.sh").read_text(encoding="utf-8")
 
-        self.assertIn('"/io_teleop/joint_states"', control)
-        self.assertIn('"/observation/joint_states"', control)
-        self.assertIn("depth=1", control)
+        self.assertNotIn("/io_teleop/", control)
         self.assertNotIn("CompressedImage", control)
         self.assertNotIn("/cameras/", control)
         self.assertNotIn("/vrdata", control)
