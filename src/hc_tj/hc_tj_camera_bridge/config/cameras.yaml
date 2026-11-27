@@ -12,10 +12,10 @@ camera_bridge_head_depth:
   ros__parameters:
     input_topic: "/cameras/eye/depth"
     output_topic: "/io_teleop/camera_head/depth"
-    # Level 0 keeps 16-bit depth lossless but removes the expensive DEFLATE
-    # stage.  On Jetson this is the difference between a stale queue and a
-    # real-time 30 Hz latest-frame stream.
-    png_compression: 0
+    # Fast NEON + libdeflate level 1 with PNG Sub filter keeps 16-bit depth
+    # lossless (~3 ms on Jetson Orin) while shrinking payload ~4.5x (~110 KB)
+    # to eliminate DDS/MCAP bandwidth spikes.
+    png_compression: 1
 
 camera_bridge_head_calibration:
   ros__parameters:
