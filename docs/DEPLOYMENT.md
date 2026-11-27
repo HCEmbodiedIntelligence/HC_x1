@@ -7,11 +7,14 @@
 - `busybox` 和有权限访问 `/dev/ttyTHS0`、`/dev/ttyTHS2` 的 `dialout` 用户。
 - 厂商 SDK 已放在 `vendor/`；不要再设置指向其他源码仓库的路径。
 
-构建前可用 rosdep 安装 ROS 依赖：
+用 rosdep 安装依赖时，先注册本仓库的 libdeflate 规则。
 
 ```bash
 cd ~/HC_X1
 sudo rosdep init 2>/dev/null || true
+sudo install -m 0644 rosdep.yaml /etc/ros/rosdep/hc-x1.yaml
+printf '%s\n' 'yaml file:///etc/ros/rosdep/hc-x1.yaml' \
+  | sudo tee /etc/ros/rosdep/sources.list.d/30-hc-x1.list >/dev/null
 rosdep update
 rosdep install --from-paths src --ignore-src -r -y
 ./build.sh

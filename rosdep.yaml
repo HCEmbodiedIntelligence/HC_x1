@@ -1,0 +1,4 @@
+libdeflate:
+  ubuntu: [libdeflate0]
+libdeflate-dev:
+  ubuntu: [libdeflate-dev]
