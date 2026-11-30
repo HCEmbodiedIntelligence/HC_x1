@@ -6,16 +6,26 @@ from launch.actions import LogInfo
 from launch_ros.actions import Node
 
 
+def _resolve_head_dds_profile(pkg_share: str) -> str:
+    explicit = os.environ.get("HC_X1_HEAD_CAMERA_DDS_PROFILE", "").strip()
+    if explicit:
+        return explicit
+    inherited = os.environ.get("FASTRTPS_DEFAULT_PROFILES_FILE", "").strip()
+    if inherited and os.path.isfile(inherited):
+        return inherited
+    home_profile = os.path.expanduser("~/shm_profile.xml")
+    if os.path.isfile(home_profile):
+        return home_profile
+    return os.path.join(pkg_share, "config", "camera_bridge_transport.xml")
+
+
 def generate_launch_description():
     pkg_share = get_package_share_directory("hc_tj_camera_bridge")
     config_path = os.path.join(pkg_share, "config", "cameras.yaml")
     # Scope the transport profile to the high-bandwidth head image reader.
-    # Inherit the existing domain; control and the external driver keep their
-    # own participant settings. KEEP_LAST(1) still bounds image age.
-    head_dds_profile = os.environ.get(
-        "HC_X1_HEAD_CAMERA_DDS_PROFILE",
-        os.path.join(pkg_share, "config", "camera_bridge_transport.xml"),
-    )
+    # Inherit the unified robot FastDDS profile (~/shm_profile.xml) when
+    # present so wired IP updates never require rebuilding this package.
+    head_dds_profile = _resolve_head_dds_profile(pkg_share)
     domain_id = os.environ.get("ROS_DOMAIN_ID", "13")
     localhost_only = os.environ.get("ROS_LOCALHOST_ONLY", "0")
     head_video_only = os.environ.get(

@@ -47,8 +47,22 @@ fi
 mkdir -p "${LOG_DIR}"
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-13}"
 export ROS_LOCALHOST_ONLY="${ROS_LOCALHOST_ONLY:-0}"
-if [[ -z "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" && -f "${HOME}/shm_profile.xml" ]]; then
-  export FASTRTPS_DEFAULT_PROFILES_FILE="${HOME}/shm_profile.xml"
+DEFAULT_SHM_PROFILE="${HOME}/shm_profile.xml"
+if [[ -z "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" || "${FASTRTPS_DEFAULT_PROFILES_FILE}" == "${DEFAULT_SHM_PROFILE}" ]]; then
+  if [[ -f "${PROJECT_ROOT}/scripts/robot_dds_profile.py" ]]; then
+    if ROBOT_DDS_ENV="$(/usr/bin/python3 "${PROJECT_ROOT}/scripts/robot_dds_profile.py" ensure --output "${DEFAULT_SHM_PROFILE}" --shell 2>&1)"; then
+      eval "${ROBOT_DDS_ENV}"
+      log "FastDDS=${HC_ROBOT_DDS_PROFILE} (wired=${HC_ROBOT_WIRED_IP}/${HC_ROBOT_WIRED_IFACE}, internal=${HC_ROBOT_INTERNAL_IP})"
+    else
+      log "警告: 动态刷新 ${DEFAULT_SHM_PROFILE} 失败，保留现有配置: ${ROBOT_DDS_ENV}"
+    fi
+  fi
+  if [[ -f "${DEFAULT_SHM_PROFILE}" ]]; then
+    export FASTRTPS_DEFAULT_PROFILES_FILE="${DEFAULT_SHM_PROFILE}"
+  fi
+fi
+if [[ -z "${HC_X1_HEAD_CAMERA_DDS_PROFILE:-}" && -n "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" && -f "${FASTRTPS_DEFAULT_PROFILES_FILE}" ]]; then
+  export HC_X1_HEAD_CAMERA_DDS_PROFILE="${FASTRTPS_DEFAULT_PROFILES_FILE}"
 fi
 export PYTHONUNBUFFERED=1
 export PYTHONPATH="${PROJECT_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
