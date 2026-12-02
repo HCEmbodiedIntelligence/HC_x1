@@ -29,7 +29,7 @@ camera_bridge_head_calibration:
     input_topic: "/cameras/eye/param"
     output_topic: "/observation/cameras/head/calibration"
     robot_extrinsics_topic: "/observation/cameras/head/extrinsics"
-    publish_rate_hz: 2.0
+    publish_rate_hz: 100.0
     schema: "hc_camera_calibration/v1"
     robot_extrinsics_schema: "hc_robot_camera_extrinsics/v1"
     camera_name: "eye"

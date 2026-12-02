@@ -1,8 +1,9 @@
 d405_stereo_camera:
   ros__parameters:
     # 2026-08-10 在 niic 实机枚举得到。若交换了物理安装位置，只需交换两个序列号。
-    left.enabled: true
-    right.enabled: true
+    # 默认关闭腕部 D405 发布；如需启用请改为 true 并传 d405:=true 启动。
+    left.enabled: false
+    right.enabled: false
     left.serial_no: "260322275504"
     right.serial_no: "260322276941"
 

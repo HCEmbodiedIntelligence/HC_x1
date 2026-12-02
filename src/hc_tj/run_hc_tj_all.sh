@@ -17,7 +17,7 @@ HAND_SCRIPT="${TELEOP_WS}/src/omnihand_o10_rs485_bridge/run_omnihand_rs485.sh"
 D405_SCRIPT="${TELEOP_WS}/src/hc_d405_stereo_camera/run_camera.sh"
 
 ENABLE_CAMERA=true
-ENABLE_D405=true
+ENABLE_D405=false
 ENABLE_CHASSIS=true
 ENABLE_HANDS=true
 ENABLE_WAIST=true
@@ -120,7 +120,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     camera:=true|camera:=1|camera:=yes|camera:=on)
       ENABLE_CAMERA=true
-      ENABLE_D405=true
       shift
       ;;
     head_camera:=true|head_camera:=1|head_camera:=yes|head_camera:=on)
