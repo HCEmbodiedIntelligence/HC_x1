@@ -27,8 +27,18 @@ camera_bridge_overhead:
 camera_bridge_head_calibration:
   ros__parameters:
     input_topic: "/cameras/eye/param"
-    output_topic: "/observation/cameras/head/calibration"
+    camera_info_topic: "/observation/cameras/head/camera_info"
     robot_extrinsics_topic: "/observation/cameras/head/extrinsics"
+    base_frame: "base_link"
+    joint_state_topic: "/observation/joint_states"
+    publish_wrist_extrinsics: true
+    left_wrist_extrinsics_topic: "/observation/cameras/left_wrist/extrinsics"
+    right_wrist_extrinsics_topic: "/observation/cameras/right_wrist/extrinsics"
+    left_wrist_camera_frame: "left_wrist_color_optical_frame"
+    right_wrist_camera_frame: "right_wrist_color_optical_frame"
+    left_flange_to_wrist_camera_xyz_rpy: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    right_flange_to_wrist_camera_xyz_rpy: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    publish_legacy_json: false
     publish_rate_hz: 100.0
     schema: "hc_camera_calibration/v1"
     robot_extrinsics_schema: "hc_robot_camera_extrinsics/v1"

@@ -26,12 +26,18 @@ def generate_launch_description():
         default_value="30.0",
         description="Actual hand joint state publish rate in Hz",
     )
+    use_binary_gripper_arg = DeclareLaunchArgument(
+        "use_binary_gripper",
+        default_value="true",
+        description="Drive hand motors using gripper_bin (true) or continuous gripper (false)",
+    )
 
     return LaunchDescription([
         vr_trigger_arg,
         vibration_feedback_arg,
         vibration_rate_arg,
         hand_joint_state_rate_arg,
+        use_binary_gripper_arg,
         Node(
             package="omnihand_o10_rs485_bridge",
             executable="omnihand_o10_rs485_bridge_node",
@@ -56,8 +62,9 @@ def generate_launch_description():
                     LaunchConfiguration("hand_joint_state_rate_hz"), value_type=float
                 ),
                 "hand_trigger_topic": "/observation/hands/triggers",
-                "ignore_placeholder_finger_cmd": True,
-                "placeholder_joint_threshold": 0.05,
+                "use_binary_gripper": ParameterValue(
+                    LaunchConfiguration("use_binary_gripper"), value_type=bool
+                ),
                 "enable_vr_trigger_control": ParameterValue(
                     LaunchConfiguration("enable_vr_trigger_control"), value_type=bool
                 ),

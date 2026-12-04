@@ -11,18 +11,99 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include <camera_msgs/msg/camera_parameters.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/camera_info.hpp>
+#include <sensor_msgs/msg/joint_state.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <tf2/LinearMath/Matrix3x3.h>
 #include <tf2/LinearMath/Quaternion.h>
 #include <tf2/LinearMath/Transform.h>
 #include <tf2/LinearMath/Vector3.h>
 #include <tf2_ros/static_transform_broadcaster.h>
+
+namespace {
+
+inline tf2::Transform make_transform_xyz_rpy(const std::array<double, 6> & xyz_rpy)
+{
+  tf2::Quaternion q;
+  q.setRPY(xyz_rpy[3], xyz_rpy[4], xyz_rpy[5]);
+  q.normalize();
+  return tf2::Transform(q, tf2::Vector3(xyz_rpy[0], xyz_rpy[1], xyz_rpy[2]));
+}
+
+inline tf2::Transform make_revolute_transform(
+  double x, double y, double z,
+  double roll, double pitch, double yaw,
+  double ax, double ay, double az,
+  double angle)
+{
+  tf2::Transform origin = make_transform_xyz_rpy({x, y, z, roll, pitch, yaw});
+  tf2::Quaternion joint_q(tf2::Vector3(ax, ay, az), angle);
+  joint_q.normalize();
+  return origin * tf2::Transform(joint_q, tf2::Vector3(0.0, 0.0, 0.0));
+}
+
+inline geometry_msgs::msg::TransformStamped to_transform_stamped(
+  const tf2::Transform & tf,
+  const builtin_interfaces::msg::Time & stamp,
+  const std::string & parent_frame,
+  const std::string & child_frame)
+{
+  geometry_msgs::msg::TransformStamped msg;
+  msg.header.stamp = stamp;
+  msg.header.frame_id = parent_frame;
+  msg.child_frame_id = child_frame;
+  msg.transform.translation.x = tf.getOrigin().x();
+  msg.transform.translation.y = tf.getOrigin().y();
+  msg.transform.translation.z = tf.getOrigin().z();
+  const tf2::Quaternion q = tf.getRotation().normalized();
+  msg.transform.rotation.x = q.x();
+  msg.transform.rotation.y = q.y();
+  msg.transform.rotation.z = q.z();
+  msg.transform.rotation.w = q.w();
+  return msg;
+}
+
+inline tf2::Transform compute_x1_base_to_zhi(double leg_1, double leg_2, double zhi)
+{
+  const tf2::Transform t1 = make_revolute_transform(
+    0.14903, -0.072533, 0.347, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, leg_1);
+  const tf2::Transform t2 = make_revolute_transform(
+    0.0026826, 0.00018389, 0.37383, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, leg_2);
+  const tf2::Transform t3 = make_revolute_transform(
+    0.0, -0.0066, 0.35, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, zhi);
+  return t1 * t2 * t3;
+}
+
+inline tf2::Transform compute_x1_arm_fk_from_arm0(const std::array<double, 7> & q)
+{
+  // Common 7-DOF Marvin arm chain from {L,R}_arm_0_Link -> Link7_{L,R} -> flange_{L,R}_Link.
+  const tf2::Transform j1 = make_revolute_transform(
+    0.0, 0.0, 0.1745, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, q[0]);
+  const tf2::Transform j2 = make_revolute_transform(
+    0.0, 0.0, 0.0, 1.5708, 0.0, 0.0, 0.0, 0.0, 1.0, q[1]);
+  const tf2::Transform j3 = make_revolute_transform(
+    0.0, 0.287, 0.0, -1.5708, 0.0, 0.0, 0.0, 0.0, 1.0, q[2]);
+  const tf2::Transform j4 = make_revolute_transform(
+    0.018, 0.0, 0.0, -1.5708, 0.0, 3.1416, 0.0, 0.0, 1.0, q[3]);
+  const tf2::Transform j5 = make_revolute_transform(
+    0.018, -0.314, 0.0, -1.5708, 0.0, 3.1416, 0.0, 0.0, 1.0, q[4]);
+  const tf2::Transform j6 = make_revolute_transform(
+    0.0, 0.0, 0.0, 1.5708, -1.5708, 0.0, 0.0, 0.0, 1.0, q[5]);
+  const tf2::Transform j7 = make_revolute_transform(
+    0.0, 0.0, 0.0, 1.5708, -1.5708, 0.0, 0.0, 0.0, 1.0, q[6]);
+  const tf2::Transform link7_to_flange = make_transform_xyz_rpy(
+    {0.0, -0.095, 0.0, 0.0, -1.5708, 1.5708});
+  return j1 * j2 * j3 * j4 * j5 * j6 * j7 * link7_to_flange;
+}
+
+}  // namespace
 
 class CameraCalibrationJsonBridge : public rclcpp::Node
 {
@@ -32,12 +113,37 @@ public:
   {
     input_topic_ = declare_parameter<std::string>(
       "input_topic", "/cameras/eye/param");
+    camera_info_topic_ = declare_parameter<std::string>(
+      "camera_info_topic", "/observation/cameras/head/camera_info");
+    robot_extrinsics_topic_ = declare_parameter<std::string>(
+      "robot_extrinsics_topic", "/observation/cameras/head/extrinsics");
+    base_frame_ = declare_parameter<std::string>("base_frame", "base_link");
+    joint_state_topic_ = declare_parameter<std::string>(
+      "joint_state_topic", "/observation/joint_states");
+    publish_wrist_extrinsics_ = declare_parameter<bool>(
+      "publish_wrist_extrinsics", true);
+    left_wrist_extrinsics_topic_ = declare_parameter<std::string>(
+      "left_wrist_extrinsics_topic", "/observation/cameras/left_wrist/extrinsics");
+    right_wrist_extrinsics_topic_ = declare_parameter<std::string>(
+      "right_wrist_extrinsics_topic", "/observation/cameras/right_wrist/extrinsics");
+    left_wrist_camera_frame_ = declare_parameter<std::string>(
+      "left_wrist_camera_frame", "left_wrist_color_optical_frame");
+    right_wrist_camera_frame_ = declare_parameter<std::string>(
+      "right_wrist_camera_frame", "right_wrist_color_optical_frame");
+    left_flange_to_wrist_camera_xyz_rpy_ = declare_xyz_rpy_parameter(
+      "left_flange_to_wrist_camera_xyz_rpy",
+      {0.0, 0.0, 0.0, 0.0, 0.0, 0.0});
+    right_flange_to_wrist_camera_xyz_rpy_ = declare_xyz_rpy_parameter(
+      "right_flange_to_wrist_camera_xyz_rpy",
+      {0.0, 0.0, 0.0, 0.0, 0.0, 0.0});
+
+    publish_legacy_json_ = declare_parameter<bool>("publish_legacy_json", false);
     output_topic_ = declare_parameter<std::string>(
-      "output_topic", "/io_teleop/camera_head/calibration");
+      "output_topic", "/observation/cameras/head/calibration_json");
+    legacy_extrinsics_topic_ = declare_parameter<std::string>(
+      "legacy_extrinsics_topic", "/observation/cameras/head/extrinsics_json");
     schema_ = declare_parameter<std::string>(
       "schema", "hc_camera_calibration/v1");
-    robot_extrinsics_topic_ = declare_parameter<std::string>(
-      "robot_extrinsics_topic", "/io_teleop/camera_head/extrinsics");
     robot_extrinsics_schema_ = declare_parameter<std::string>(
       "robot_extrinsics_schema", "hc_robot_camera_extrinsics/v1");
     camera_name_ = declare_parameter<std::string>("camera_name", "eye");
@@ -81,6 +187,9 @@ public:
     if (color_width_ <= 0 || color_height_ <= 0 || depth_width_ <= 0 || depth_height_ <= 0) {
       throw std::invalid_argument("color/depth dimensions must be greater than zero");
     }
+    if (camera_info_topic_.empty() || base_frame_.empty() || joint_state_topic_.empty()) {
+      throw std::invalid_argument("camera_info_topic, base_frame, and joint_state_topic must not be empty");
+    }
     validate_robot_extrinsics();
 
     if (publish_robot_static_tf_) {
@@ -89,41 +198,58 @@ public:
       publish_robot_static_transforms(nullptr);
     }
 
-    auto output_qos = rclcpp::QoS(rclcpp::KeepLast(1)).reliable().transient_local();
-    publisher_ = create_publisher<std_msgs::msg::String>(output_topic_, output_qos);
-    robot_extrinsics_publisher_ =
-      create_publisher<std_msgs::msg::String>(robot_extrinsics_topic_, output_qos);
-    robot_extrinsics_payload_ = serialize_robot_extrinsics();
-    publish_robot_extrinsics();
+    auto latched_qos = rclcpp::QoS(rclcpp::KeepLast(1)).reliable().transient_local();
+    camera_info_publisher_ =
+      create_publisher<sensor_msgs::msg::CameraInfo>(camera_info_topic_, latched_qos);
+    head_extrinsics_publisher_ =
+      create_publisher<geometry_msgs::msg::TransformStamped>(robot_extrinsics_topic_, latched_qos);
+    if (publish_wrist_extrinsics_) {
+      left_wrist_extrinsics_publisher_ =
+        create_publisher<geometry_msgs::msg::TransformStamped>(
+          left_wrist_extrinsics_topic_, latched_qos);
+      right_wrist_extrinsics_publisher_ =
+        create_publisher<geometry_msgs::msg::TransformStamped>(
+          right_wrist_extrinsics_topic_, latched_qos);
+    }
+
+    if (publish_legacy_json_) {
+      publisher_ = create_publisher<std_msgs::msg::String>(output_topic_, latched_qos);
+      legacy_extrinsics_publisher_ =
+        create_publisher<std_msgs::msg::String>(legacy_extrinsics_topic_, latched_qos);
+      robot_extrinsics_payload_ = serialize_robot_extrinsics();
+      publish_legacy_extrinsics();
+    }
 
     auto input_qos = rclcpp::QoS(rclcpp::KeepLast(1)).reliable().transient_local();
     subscription_ = create_subscription<camera_msgs::msg::CameraParameters>(
       input_topic_, input_qos,
       std::bind(&CameraCalibrationJsonBridge::on_parameters, this, std::placeholders::_1));
 
-    const auto publish_period = std::chrono::duration_cast<std::chrono::nanoseconds>(
-      std::chrono::duration<double>(1.0 / publish_rate_hz));
+    auto joint_qos = rclcpp::QoS(rclcpp::KeepLast(10)).reliable();
+    joint_subscription_ = create_subscription<sensor_msgs::msg::JointState>(
+      joint_state_topic_, joint_qos,
+      std::bind(&CameraCalibrationJsonBridge::on_joint_states, this, std::placeholders::_1));
+
+    const auto info_period = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::duration<double>(1.0 / std::min(publish_rate_hz, 2.0)));
     timer_ = create_wall_timer(
-      publish_period, std::bind(&CameraCalibrationJsonBridge::publish_cached, this));
+      info_period, std::bind(&CameraCalibrationJsonBridge::publish_cached, this));
 
     RCLCPP_INFO(
       get_logger(),
-      "camera calibration bridge: %s (CameraParameters, reliable/transient_local/1) -> "
-      "%s (String JSON, %.2f Hz, reliable/transient_local/1)",
-      input_topic_.c_str(), output_topic_.c_str(), publish_rate_hz);
+      "head camera info: %s -> %s (CameraInfo, reliable/transient_local/1)",
+      input_topic_.c_str(), camera_info_topic_.c_str());
     RCLCPP_INFO(
       get_logger(),
-      "robot-camera extrinsics: %s (String JSON, %.2f Hz, reliable/transient_local/1)",
-      robot_extrinsics_topic_.c_str(), publish_rate_hz);
-    if (publish_robot_static_tf_) {
+      "dynamic base_link extrinsics from %s: head=%s (frame_id=%s)",
+      joint_state_topic_.c_str(), robot_extrinsics_topic_.c_str(), base_frame_.c_str());
+    if (publish_wrist_extrinsics_) {
       RCLCPP_INFO(
         get_logger(),
-        "static camera TF (assume head_1=head_2=0 rad): %s -> {%s, %s, %s}; "
-        "%s -> %s; calibration adds %s -> %s",
-        robot_common_frame_.c_str(), right_arm_base_frame_.c_str(),
-        left_arm_base_frame_.c_str(), head_camera_frame_.c_str(),
-        head_camera_frame_.c_str(), depth_optical_frame_.c_str(),
-        depth_optical_frame_.c_str(), rgb_optical_frame_.c_str());
+        "wrist extrinsics: left=%s, right=%s (frame_id=%s)",
+        left_wrist_extrinsics_topic_.c_str(),
+        right_wrist_extrinsics_topic_.c_str(),
+        base_frame_.c_str());
     }
   }
 
@@ -180,14 +306,13 @@ private:
       throw std::invalid_argument("static TF parent and child frame names must differ");
     }
     if (translation_scale_to_meters() <= 0.0) {
-      throw std::invalid_argument(
-              "translation_unit must be one of: m, cm, mm");
+      throw std::invalid_argument("translation_unit must be one of: m, cm, mm");
     }
     if (extrinsics_direction_ != "rgb_to_depth" &&
       extrinsics_direction_ != "depth_to_rgb")
     {
       throw std::invalid_argument(
-              "extrinsics_direction must be rgb_to_depth or depth_to_rgb");
+        "extrinsics_direction must be rgb_to_depth or depth_to_rgb");
     }
   }
 
@@ -209,22 +334,8 @@ private:
     const std::string & parent_frame, const std::string & child_frame,
     const XyzRpy & xyz_rpy) const
   {
-    geometry_msgs::msg::TransformStamped transform;
-    transform.header.stamp = now();
-    transform.header.frame_id = parent_frame;
-    transform.child_frame_id = child_frame;
-    transform.transform.translation.x = xyz_rpy[0];
-    transform.transform.translation.y = xyz_rpy[1];
-    transform.transform.translation.z = xyz_rpy[2];
-
-    tf2::Quaternion quaternion;
-    quaternion.setRPY(xyz_rpy[3], xyz_rpy[4], xyz_rpy[5]);
-    quaternion.normalize();
-    transform.transform.rotation.x = quaternion.x();
-    transform.transform.rotation.y = quaternion.y();
-    transform.transform.rotation.z = quaternion.z();
-    transform.transform.rotation.w = quaternion.w();
-    return transform;
+    return to_transform_stamped(
+      make_transform_xyz_rpy(xyz_rpy), now(), parent_frame, child_frame);
   }
 
   static tf2::Quaternion make_quaternion(const XyzRpy & xyz_rpy)
@@ -249,24 +360,10 @@ private:
         parameters.translation[0] * scale,
         parameters.translation[1] * scale,
         parameters.translation[2] * scale));
-    // rgb_to_depth means p_depth = R * p_rgb + t, i.e. the pose of the
-    // RGB optical frame expressed in the depth optical parent frame.
     const tf2::Transform depth_to_rgb =
       extrinsics_direction_ == "rgb_to_depth" ? raw : raw.inverse();
-    const tf2::Quaternion quaternion = depth_to_rgb.getRotation().normalized();
-
-    geometry_msgs::msg::TransformStamped transform;
-    transform.header.stamp = now();
-    transform.header.frame_id = depth_optical_frame_;
-    transform.child_frame_id = rgb_optical_frame_;
-    transform.transform.translation.x = depth_to_rgb.getOrigin().x();
-    transform.transform.translation.y = depth_to_rgb.getOrigin().y();
-    transform.transform.translation.z = depth_to_rgb.getOrigin().z();
-    transform.transform.rotation.x = quaternion.x();
-    transform.transform.rotation.y = quaternion.y();
-    transform.transform.rotation.z = quaternion.z();
-    transform.transform.rotation.w = quaternion.w();
-    return transform;
+    return to_transform_stamped(
+      depth_to_rgb, now(), depth_optical_frame_, rgb_optical_frame_);
   }
 
   void publish_robot_static_transforms(const CameraParameters * parameters)
@@ -284,6 +381,32 @@ private:
       transforms.push_back(make_rgb_optical_transform(*parameters));
     }
     static_tf_broadcaster_->sendTransform(transforms);
+  }
+
+  sensor_msgs::msg::CameraInfo make_camera_info(const CameraParameters & parameters) const
+  {
+    sensor_msgs::msg::CameraInfo info;
+    info.header.stamp = now();
+    info.header.frame_id = rgb_optical_frame_;
+    info.width = static_cast<std::uint32_t>(color_width_);
+    info.height = static_cast<std::uint32_t>(color_height_);
+    info.distortion_model = "plumb_bob";
+    info.d.assign(
+      parameters.rgb_distortion_coeffs.begin(),
+      parameters.rgb_distortion_coeffs.end());
+    info.k = {
+      static_cast<double>(parameters.rgb_fx), 0.0, static_cast<double>(parameters.rgb_cx),
+      0.0, static_cast<double>(parameters.rgb_fy), static_cast<double>(parameters.rgb_cy),
+      0.0, 0.0, 1.0};
+    info.r = {
+      1.0, 0.0, 0.0,
+      0.0, 1.0, 0.0,
+      0.0, 0.0, 1.0};
+    info.p = {
+      static_cast<double>(parameters.rgb_fx), 0.0, static_cast<double>(parameters.rgb_cx), 0.0,
+      0.0, static_cast<double>(parameters.rgb_fy), static_cast<double>(parameters.rgb_cy), 0.0,
+      0.0, 0.0, 1.0, 0.0};
+    return info;
   }
 
   static void append_json_string(std::ostringstream & output, const std::string & value)
@@ -491,58 +614,195 @@ private:
 
   void on_parameters(const CameraParameters::ConstSharedPtr parameters)
   {
-    auto serialized = serialize(*parameters);
-    {
-      std::lock_guard<std::mutex> lock(payload_mutex_);
-      cached_payload_ = serialized.first;
+    const sensor_msgs::msg::CameraInfo info_msg = make_camera_info(*parameters);
+    std::string legacy_payload;
+    bool all_finite = true;
+    if (publish_legacy_json_) {
+      auto serialized = serialize(*parameters);
+      legacy_payload = std::move(serialized.first);
+      all_finite = serialized.second;
     }
 
-    publish(serialized.first);
+    {
+      std::lock_guard<std::mutex> lock(payload_mutex_);
+      cached_camera_info_ = info_msg;
+      has_camera_info_ = true;
+      if (publish_legacy_json_) {
+        cached_payload_ = legacy_payload;
+      }
+    }
+
+    camera_info_publisher_->publish(info_msg);
+    if (publish_legacy_json_) {
+      publish_legacy_calibration(legacy_payload);
+    }
     if (publish_robot_static_tf_) {
       publish_robot_static_transforms(parameters.get());
     }
     RCLCPP_INFO(
-      get_logger(), "Received and cached camera calibration (%zu JSON bytes)",
-      serialized.first.size());
-    if (!serialized.second) {
+      get_logger(), "Received camera calibration (%ux%u -> %s)",
+      info_msg.width, info_msg.height, camera_info_topic_.c_str());
+    if (publish_legacy_json_ && !all_finite) {
       RCLCPP_WARN(
         get_logger(),
         "Camera calibration contains non-finite values; they were encoded as JSON null");
     }
   }
 
-  void publish(const std::string & payload)
+  void on_joint_states(const sensor_msgs::msg::JointState::ConstSharedPtr msg)
   {
+    if (msg->name.empty() || msg->name.size() != msg->position.size()) {
+      return;
+    }
+    std::unordered_map<std::string, double> positions;
+    positions.reserve(msg->name.size());
+    for (std::size_t i = 0; i < msg->name.size(); ++i) {
+      if (!std::isfinite(msg->position[i])) {
+        return;
+      }
+      positions[msg->name[i]] = msg->position[i];
+    }
+
+    const auto it_l1 = positions.find("leg_1");
+    const auto it_l2 = positions.find("leg_2");
+    const auto it_zhi = positions.find("zhi");
+    if (it_l1 == positions.end() || it_l2 == positions.end() || it_zhi == positions.end()) {
+      return;
+    }
+
+    builtin_interfaces::msg::Time stamp = msg->header.stamp;
+    if (stamp.sec == 0 && stamp.nanosec == 0) {
+      stamp = now();
+    }
+
+    const tf2::Transform t_base_to_zhi =
+      compute_x1_base_to_zhi(it_l1->second, it_l2->second, it_zhi->second);
+
+    double head_1 = 0.0;
+    double head_2 = 0.0;
+    if (const auto it_h1 = positions.find("head_1"); it_h1 != positions.end()) {
+      head_1 = it_h1->second;
+    }
+    if (const auto it_h2 = positions.find("head_2"); it_h2 != positions.end()) {
+      head_2 = it_h2->second;
+    }
+    tf2::Transform t_zhi_to_head;
+    if (head_1 == 0.0 && head_2 == 0.0) {
+      t_zhi_to_head = make_transform_xyz_rpy(zhi_to_head_camera_xyz_rpy_);
+    } else {
+      const tf2::Transform j_h1 = make_revolute_transform(
+        -0.006, 0.0803, 0.4755, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, head_1);
+      const tf2::Transform j_h2 = make_revolute_transform(
+        0.0, 0.035, 0.0345, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, head_2);
+      const tf2::Transform cam_fix = make_transform_xyz_rpy(
+        {0.11923, -0.015001, 0.11155, -2.0944, 0.0, -1.5708});
+      t_zhi_to_head = j_h1 * j_h2 * cam_fix;
+    }
+    head_extrinsics_publisher_->publish(
+      to_transform_stamped(
+        t_base_to_zhi * t_zhi_to_head, stamp, base_frame_, head_camera_frame_));
+
+    if (publish_wrist_extrinsics_) {
+      auto extract_arm = [&positions](const char * suffix, std::array<double, 7> & out) {
+        for (std::size_t idx = 0; idx < 7; ++idx) {
+          const std::string name = "Joint" + std::to_string(idx + 1) + suffix;
+          const auto it = positions.find(name);
+          if (it == positions.end()) {
+            return false;
+          }
+          out[idx] = it->second;
+        }
+        return true;
+      };
+
+      std::array<double, 7> q_left{};
+      if (left_wrist_extrinsics_publisher_ && extract_arm("_L", q_left)) {
+        const tf2::Transform t_base_to_left_cam =
+          t_base_to_zhi *
+          make_transform_xyz_rpy(zhi_to_left_arm_base_xyz_rpy_) *
+          compute_x1_arm_fk_from_arm0(q_left) *
+          make_transform_xyz_rpy(left_flange_to_wrist_camera_xyz_rpy_);
+        left_wrist_extrinsics_publisher_->publish(
+          to_transform_stamped(
+            t_base_to_left_cam, stamp, base_frame_, left_wrist_camera_frame_));
+      }
+
+      std::array<double, 7> q_right{};
+      if (right_wrist_extrinsics_publisher_ && extract_arm("_R", q_right)) {
+        const tf2::Transform t_base_to_right_cam =
+          t_base_to_zhi *
+          make_transform_xyz_rpy(zhi_to_right_arm_base_xyz_rpy_) *
+          compute_x1_arm_fk_from_arm0(q_right) *
+          make_transform_xyz_rpy(right_flange_to_wrist_camera_xyz_rpy_);
+        right_wrist_extrinsics_publisher_->publish(
+          to_transform_stamped(
+            t_base_to_right_cam, stamp, base_frame_, right_wrist_camera_frame_));
+      }
+    }
+  }
+
+  void publish_legacy_calibration(const std::string & payload)
+  {
+    if (!publisher_) {
+      return;
+    }
     std_msgs::msg::String output;
     output.data = payload;
     publisher_->publish(output);
   }
 
-  void publish_robot_extrinsics()
+  void publish_legacy_extrinsics()
   {
+    if (!legacy_extrinsics_publisher_) {
+      return;
+    }
     std_msgs::msg::String output;
     output.data = robot_extrinsics_payload_;
-    robot_extrinsics_publisher_->publish(output);
+    legacy_extrinsics_publisher_->publish(output);
   }
 
   void publish_cached()
   {
+    sensor_msgs::msg::CameraInfo info_msg;
+    bool has_info = false;
     std::string payload;
     {
       std::lock_guard<std::mutex> lock(payload_mutex_);
+      if (has_camera_info_) {
+        info_msg = cached_camera_info_;
+        has_info = true;
+      }
       payload = cached_payload_;
     }
-    if (!payload.empty()) {
-      publish(payload);
+    if (has_info) {
+      info_msg.header.stamp = now();
+      camera_info_publisher_->publish(info_msg);
     }
-    publish_robot_extrinsics();
+    if (publish_legacy_json_) {
+      if (!payload.empty()) {
+        publish_legacy_calibration(payload);
+      }
+      publish_legacy_extrinsics();
+    }
   }
 
   std::string input_topic_;
+  std::string camera_info_topic_;
   std::string output_topic_;
+  std::string legacy_extrinsics_topic_;
   std::string schema_;
   std::string robot_extrinsics_topic_;
   std::string robot_extrinsics_schema_;
+  std::string base_frame_;
+  std::string joint_state_topic_;
+  bool publish_wrist_extrinsics_{true};
+  std::string left_wrist_extrinsics_topic_;
+  std::string right_wrist_extrinsics_topic_;
+  std::string left_wrist_camera_frame_;
+  std::string right_wrist_camera_frame_;
+  XyzRpy left_flange_to_wrist_camera_xyz_rpy_{};
+  XyzRpy right_flange_to_wrist_camera_xyz_rpy_{};
+  bool publish_legacy_json_{false};
   std::string camera_name_;
   std::string translation_unit_;
   std::string extrinsics_direction_;
@@ -562,11 +822,18 @@ private:
   int depth_width_;
   int depth_height_;
   std::mutex payload_mutex_;
+  sensor_msgs::msg::CameraInfo cached_camera_info_;
+  bool has_camera_info_{false};
   std::string cached_payload_;
   std::string robot_extrinsics_payload_;
   rclcpp::Subscription<CameraParameters>::SharedPtr subscription_;
+  rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joint_subscription_;
+  rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr camera_info_publisher_;
+  rclcpp::Publisher<geometry_msgs::msg::TransformStamped>::SharedPtr head_extrinsics_publisher_;
+  rclcpp::Publisher<geometry_msgs::msg::TransformStamped>::SharedPtr left_wrist_extrinsics_publisher_;
+  rclcpp::Publisher<geometry_msgs::msg::TransformStamped>::SharedPtr right_wrist_extrinsics_publisher_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr publisher_;
-  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr robot_extrinsics_publisher_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr legacy_extrinsics_publisher_;
   rclcpp::TimerBase::SharedPtr timer_;
   std::shared_ptr<tf2_ros::StaticTransformBroadcaster> static_tf_broadcaster_;
 };

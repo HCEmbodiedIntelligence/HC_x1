@@ -7,10 +7,10 @@ d405_stereo_camera:
     left.serial_no: "260322275504"
     right.serial_no: "260322276941"
 
-    left.namespace: "/observation/cameras/d405_left"
-    right.namespace: "/observation/cameras/d405_right"
-    left.frame_prefix: "d405_left"
-    right.frame_prefix: "d405_right"
+    left.namespace: "/observation/cameras/left_wrist"
+    right.namespace: "/observation/cameras/right_wrist"
+    left.frame_prefix: "left_wrist"
+    right.frame_prefix: "right_wrist"
 
     color.width: 640
     color.height: 480

@@ -34,8 +34,6 @@ std::vector<std::string> leftJointNames16() {
           "L_pinky_abad_joint",  "L_pinky_pip_joint",   "L_pinky_dip_joint"};
 }
 
-std::vector<double> zeros(size_t n) { return std::vector<double>(n, 0.0); }
-
 void printMotorArray(const char *title, const std::vector<double> &dirs) {
   std::cout << title << '\n';
   if (dirs.size() != 10) {
@@ -48,31 +46,6 @@ void printMotorArray(const char *title, const std::vector<double> &dirs) {
               << motor[i] << "  (mapped=" << std::fixed << std::setprecision(1) << dirs[i]
               << ")\n";
   }
-}
-
-void printThumbDiff(const std::vector<double> &right_dirs,
-                    const std::vector<double> &left_dirs) {
-  if (right_dirs.size() != 10 || left_dirs.size() != 10) {
-    return;
-  }
-  const auto r = omnihand_o10_rs485_bridge::fingerDirectionsToMotorPos(right_dirs);
-  const auto l = omnihand_o10_rs485_bridge::fingerDirectionsToMotorPos(left_dirs);
-  std::cout << "  拇指 motor 差异 (R - L):\n";
-  for (size_t i = 0; i < 3; ++i) {
-    std::cout << "    " << kMotorLabels[i] << ": " << static_cast<int>(r[i]) << " - "
-              << static_cast<int>(l[i]) << " = " << static_cast<int>(r[i]) - static_cast<int>(l[i])
-              << '\n';
-  }
-}
-
-void runScenario(const char *label, const std::vector<std::string> &names,
-                 const std::vector<double> &positions, bool is_left) {
-  const auto range = is_left ? omnihand_o10_rs485_bridge::leftFingerRange()
-                             : omnihand_o10_rs485_bridge::rightFingerRange();
-  std::vector<double> dirs;
-  omnihand_o10_rs485_bridge::updateFingerDirectionsFromJointState(
-      range, names, positions, dirs);
-  printMotorArray(label, dirs);
 }
 
 }  // namespace
@@ -134,73 +107,59 @@ int main() {
     assert(!omnihand_o10_rs485_bridge::isCompleteFiniteJointPositions(with_nan));
   }
 
-  const auto r_names = rightJointNames16();
-  const auto l_names = leftJointNames16();
-  const auto r_range = omnihand_o10_rs485_bridge::rightFingerRange();
-  const auto l_range = omnihand_o10_rs485_bridge::leftFingerRange();
+  // Gripper / gripper_bin command validation and mapping
+  {
+    std::vector<double> right_dirs;
+    std::vector<double> left_dirs;
+    assert(omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
+        false, {"gripper", "gripper_bin"}, {0.0, 0.0}, true, right_dirs));
+    assert(right_dirs.size() == 10 && right_dirs[2] == 4096.0);
+    assert(omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
+        false, {"gripper", "gripper_bin"}, {1.0, 1.0}, true, right_dirs));
+    assert(right_dirs.size() == 10 && right_dirs[2] == 66.0);
 
-  std::cout << "=== O10 手指映射 / 位置指令排查 ===\n\n";
+    // Binary mode follows gripper_bin (0.4 with bin=0 stays open); continuous follows gripper.
+    assert(omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
+        false, {"gripper", "gripper_bin"}, {0.4, 0.0}, true, right_dirs));
+    assert(right_dirs[2] == 4096.0);
+    assert(omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
+        false, {"gripper", "gripper_bin"}, {0.5, 0.0}, false, right_dirs));
+    assert(std::abs(right_dirs[2] - 2081.0) < 1e-9);
 
-  std::cout << "[A] 初始化张开 openMotorPos\n";
-  std::cout << "  右手: ";
-  for (size_t i = 0; i < omnihand_o10_rs485_bridge::rightOpenMotorPos().size(); ++i) {
-    std::cout << omnihand_o10_rs485_bridge::rightOpenMotorPos()[i]
-              << (i + 1 < omnihand_o10_rs485_bridge::rightOpenMotorPos().size() ? ", " : "\n");
-  }
-  std::cout << "  左手: ";
-  for (size_t i = 0; i < omnihand_o10_rs485_bridge::leftOpenMotorPos().size(); ++i) {
-    std::cout << omnihand_o10_rs485_bridge::leftOpenMotorPos()[i]
-              << (i + 1 < omnihand_o10_rs485_bridge::leftOpenMotorPos().size() ? ", " : "\n");
-  }
-  std::cout << '\n';
+    // Left hand uses left calibrated endpoints.
+    assert(omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
+        true, {"gripper", "gripper_bin"}, {0.0, 0.0}, true, left_dirs));
+    assert(left_dirs[0] == 4096.0 && left_dirs[6] == 0.0);
+    assert(omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
+        true, {"gripper", "gripper_bin"}, {1.0, 1.0}, true, left_dirs));
+    assert(left_dirs[0] == 800.0 && left_dirs[6] == 4096.0);
 
-  std::cout << "[B] 无 joint_cmd 时: finger_directions 为空 → 100Hz 控制环不下发\n\n";
+    // Reject legacy 10-finger / 16-finger commands without altering existing state.
+    const auto saved_right = right_dirs;
+    const auto r_names = rightJointNames16();
+    const auto l_names = leftJointNames16();
+    assert(!omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
+        false, r_names, std::vector<double>(r_names.size(), 0.0), true, right_dirs));
+    assert(right_dirs == saved_right);
+    assert(!omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
+        true, l_names, std::vector<double>(l_names.size(), 0.0), true, left_dirs));
 
-  std::cout << "[C] 场景: TeleXperience 16 关节全 0 (未启遥操作常见)\n";
-  std::vector<double> r_zero_dirs;
-  std::vector<double> l_zero_dirs;
-  omnihand_o10_rs485_bridge::updateFingerDirectionsFromJointState(
-      r_range, r_names, zeros(r_names.size()), r_zero_dirs);
-  omnihand_o10_rs485_bridge::updateFingerDirectionsFromJointState(
-      l_range, l_names, zeros(l_names.size()), l_zero_dirs);
-  printMotorArray("  右手:", r_zero_dirs);
-  printMotorArray("  左手:", l_zero_dirs);
-  printThumbDiff(r_zero_dirs, l_zero_dirs);
-  std::cout << '\n';
+    // Reject duplicate names, NaN, out-of-range gripper, non-binary gripper_bin, unknown joints.
+    assert(!omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
+        false, {"gripper", "gripper"}, {0.0, 1.0}, true, right_dirs));
+    assert(!omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
+        false, {"gripper", "gripper_bin"},
+        {std::numeric_limits<double>::quiet_NaN(), 0.0}, true, right_dirs));
+    assert(!omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
+        false, {"gripper", "gripper_bin"}, {1.5, 1.0}, true, right_dirs));
+    assert(!omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
+        false, {"gripper", "gripper_bin"}, {0.5, 0.5}, true, right_dirs));
+    assert(!omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
+        false, {"gripper", "gripper_bin", "R_ban"}, {0.0, 0.0, 0.0}, true, right_dirs));
+    assert(right_dirs == saved_right);
 
-  std::cout << "[D] 场景: 外骨骼「张开」位 (各轴 input_range.first)\n";
-  std::vector<double> r_open = zeros(r_names.size());
-  std::vector<double> l_open = zeros(l_names.size());
-  for (size_t i = 0; i < r_names.size(); ++i) {
-    if (r_names[i].find("thumb_roll") != std::string::npos) {
-      r_open[i] = r_range[0].input_range.first;
-    } else if (r_names[i].find("thumb_abad") != std::string::npos) {
-      r_open[i] = r_range[1].input_range.first;
-    } else if (r_names[i].find("thumb_mcp") != std::string::npos) {
-      r_open[i] = r_range[2].input_range.first;
-    }
-  }
-  for (size_t i = 0; i < l_names.size(); ++i) {
-    if (l_names[i].find("thumb_roll") != std::string::npos) {
-      l_open[i] = l_range[0].input_range.first;
-    } else if (l_names[i].find("thumb_abad") != std::string::npos) {
-      l_open[i] = l_range[1].input_range.first;
-    } else if (l_names[i].find("thumb_mcp") != std::string::npos) {
-      l_open[i] = l_range[2].input_range.first;
-    }
-  }
-  runScenario("  右手 (仅拇指三关节设为 open):", r_names, r_open, false);
-  runScenario("  左手 (仅拇指三关节设为 open):", l_names, l_open, true);
-  std::cout << '\n';
-
-  std::cout << "[F] 映射表拇指 input/output 范围\n";
-  for (size_t i = 0; i < 3; ++i) {
-    std::cout << "  R " << kMotorLabels[i] << "  in=[" << r_range[i].input_range.first << ", "
-              << r_range[i].input_range.second << "]  out=[" << r_range[i].output_range.first
-              << ", " << r_range[i].output_range.second << "]\n";
-    std::cout << "  L " << kMotorLabels[i] << "  in=[" << l_range[i].input_range.first << ", "
-              << l_range[i].input_range.second << "]  out=[" << l_range[i].output_range.first
-              << ", " << l_range[i].output_range.second << "]\n";
+    printMotorArray("  右手 gripper=1:", right_dirs);
+    printMotorArray("  左手 gripper=1:", left_dirs);
   }
 
   return 0;

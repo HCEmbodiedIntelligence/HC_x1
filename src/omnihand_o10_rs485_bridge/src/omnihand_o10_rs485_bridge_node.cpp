@@ -14,19 +14,6 @@ using agilink::omnihand::Finger;
 using agilink::omnihand::HandType;
 using agilink::omnihand::OmniHand2025;
 
-bool isPlaceholderFingerCommand(const sensor_msgs::msg::JointState &msg,
-                                double threshold) {
-  if (msg.position.empty()) {
-    return true;
-  }
-  for (double pos : msg.position) {
-    if (std::abs(pos) > threshold) {
-      return false;
-    }
-  }
-  return true;
-}
-
 }  // namespace
 
 OmniHandO10Rs485BridgeNode::OmniHandO10Rs485BridgeNode()
@@ -50,10 +37,8 @@ OmniHandO10Rs485BridgeNode::OmniHandO10Rs485BridgeNode()
       declare_parameter<double>("hand_joint_state_rate_hz", 30.0);
   hand_trigger_topic_ = declare_parameter<std::string>(
       "hand_trigger_topic", "/observation/hands/triggers");
-  ignore_placeholder_finger_cmd_ =
-      declare_parameter<bool>("ignore_placeholder_finger_cmd", true);
-  placeholder_joint_threshold_ =
-      declare_parameter<double>("placeholder_joint_threshold", 0.05);
+  use_binary_gripper_ =
+      declare_parameter<bool>("use_binary_gripper", true);
   enable_vr_trigger_control_ =
       declare_parameter<bool>("enable_vr_trigger_control", false);
   vr_data_topic_ =
@@ -122,16 +107,13 @@ OmniHandO10Rs485BridgeNode::OmniHandO10Rs485BridgeNode()
     right_sub_ = create_subscription<sensor_msgs::msg::JointState>(
         "/action/right_hand/joint_states", cmd_qos,
         [this](const sensor_msgs::msg::JointState::SharedPtr msg) {
-          if (msg->name.size() != msg->position.size()) {
-            return;
+          if (!updateFingerDirectionsFromGripperJointState(
+                  false, msg->name, msg->position, use_binary_gripper_,
+                  right_.finger_directions)) {
+            RCLCPP_WARN_THROTTLE(
+                get_logger(), *get_clock(), 5000,
+                "忽略无效右手指令，期望仅包含 gripper/gripper_bin");
           }
-          if (ignore_placeholder_finger_cmd_ &&
-              isPlaceholderFingerCommand(*msg, placeholder_joint_threshold_)) {
-            return;
-          }
-          updateFingerDirectionsFromJointState(right_.finger_range, msg->name,
-                                               msg->position,
-                                               right_.finger_directions);
         });
   }
 
@@ -139,16 +121,13 @@ OmniHandO10Rs485BridgeNode::OmniHandO10Rs485BridgeNode()
     left_sub_ = create_subscription<sensor_msgs::msg::JointState>(
         "/action/left_hand/joint_states", cmd_qos,
         [this](const sensor_msgs::msg::JointState::SharedPtr msg) {
-          if (msg->name.size() != msg->position.size()) {
-            return;
+          if (!updateFingerDirectionsFromGripperJointState(
+                  true, msg->name, msg->position, use_binary_gripper_,
+                  left_.finger_directions)) {
+            RCLCPP_WARN_THROTTLE(
+                get_logger(), *get_clock(), 5000,
+                "忽略无效左手指令，期望仅包含 gripper/gripper_bin");
           }
-          if (ignore_placeholder_finger_cmd_ &&
-              isPlaceholderFingerCommand(*msg, placeholder_joint_threshold_)) {
-            return;
-          }
-          updateFingerDirectionsFromJointState(left_.finger_range, msg->name,
-                                               msg->position,
-                                               left_.finger_directions);
         });
   }
 

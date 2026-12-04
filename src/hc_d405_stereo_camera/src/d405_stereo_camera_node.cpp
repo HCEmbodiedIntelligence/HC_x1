@@ -54,9 +54,9 @@ public:
 
     validate_parameters();
 
-    left_ = make_camera("left", "260322275504", "/io_teleop/camera_d405_left", "d405_left");
+    left_ = make_camera("left", "260322275504", "/observation/cameras/left_wrist", "left_wrist");
     right_ = make_camera(
-      "right", "260322276941", "/io_teleop/camera_d405_right", "d405_right");
+      "right", "260322276941", "/observation/cameras/right_wrist", "right_wrist");
     if (left_->enabled && right_->enabled && left_->serial_no == right_->serial_no) {
       throw std::invalid_argument("left.serial_no and right.serial_no must differ");
     }
@@ -128,6 +128,7 @@ private:
     std::string depth_frame_id;
     rs2::pipeline pipeline;
     rs2::pipeline_profile profile;
+    rs2::align align_to_color{RS2_STREAM_COLOR};
     bool pipeline_started{false};
     float depth_scale_m{0.001F};
     std::chrono::steady_clock::time_point last_depth_scale_publish{};
@@ -139,6 +140,7 @@ private:
     rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr depth_publisher;
     rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr color_compressed_publisher;
     rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr depth_compressed_publisher;
+    rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr camera_info_publisher;
     rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr color_info_publisher;
     rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr depth_info_publisher;
     rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr depth_scale_publisher;
@@ -204,7 +206,8 @@ private:
       throw std::invalid_argument(role + " serial number/frame prefix must not be empty");
     }
     camera->color_frame_id = camera->frame_prefix + "_color_optical_frame";
-    camera->depth_frame_id = camera->frame_prefix + "_depth_optical_frame";
+    // Depth frames are aligned to the color stream pixel coordinates.
+    camera->depth_frame_id = camera->color_frame_id;
 
     auto image_qos = rclcpp::QoS(rclcpp::KeepLast(5)).reliable().durability_volatile();
     auto compressed_qos =
@@ -220,6 +223,8 @@ private:
     camera->depth_compressed_publisher =
       create_publisher<sensor_msgs::msg::CompressedImage>(
       camera->topic_namespace + "/depth/compressed", compressed_qos);
+    camera->camera_info_publisher = create_publisher<sensor_msgs::msg::CameraInfo>(
+      camera->topic_namespace + "/camera_info", info_qos);
     camera->color_info_publisher = create_publisher<sensor_msgs::msg::CameraInfo>(
       camera->topic_namespace + "/color/camera_info", info_qos);
     camera->depth_info_publisher = create_publisher<sensor_msgs::msg::CameraInfo>(
@@ -321,10 +326,8 @@ private:
 
     const auto color_profile = camera.profile.get_stream(RS2_STREAM_COLOR).as<
       rs2::video_stream_profile>();
-    const auto depth_profile = camera.profile.get_stream(RS2_STREAM_DEPTH).as<
-      rs2::video_stream_profile>();
     camera.color_info = make_camera_info(color_profile, camera.color_frame_id);
-    camera.depth_info = make_camera_info(depth_profile, camera.depth_frame_id);
+    camera.depth_info = camera.color_info;
     camera.depth_scale_m = camera.profile.get_device().first<rs2::depth_sensor>().get_depth_scale();
     camera.calibration_message = make_calibration_message(camera);
     publish_depth_scale(camera);
@@ -340,8 +343,9 @@ private:
     while (running_.load() && rclcpp::ok()) {
       try {
         const rs2::frameset frames = camera->pipeline.wait_for_frames(1000);
-        const rs2::video_frame color = frames.get_color_frame();
-        const rs2::depth_frame depth = frames.get_depth_frame();
+        const rs2::frameset aligned = camera->align_to_color.process(frames);
+        const rs2::video_frame color = aligned.get_color_frame();
+        const rs2::depth_frame depth = aligned.get_depth_frame();
         if (!color || !depth) {
           RCLCPP_WARN_THROTTLE(
             get_logger(), *get_clock(), 5000,
@@ -434,6 +438,7 @@ private:
 
     camera.color_info.header.stamp = stamp;
     camera.depth_info.header.stamp = stamp;
+    camera.camera_info_publisher->publish(camera.color_info);
     camera.color_info_publisher->publish(camera.color_info);
     camera.depth_info_publisher->publish(camera.depth_info);
 

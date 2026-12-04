@@ -39,6 +39,7 @@ ament_target_dependencies(
   camera_msgs
   geometry_msgs
   rclcpp
+  sensor_msgs
   std_msgs
   tf2
   tf2_ros

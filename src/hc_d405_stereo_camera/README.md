@@ -16,17 +16,18 @@
 |---|---|---|
 | `color/image_raw` | `sensor_msgs/Image` | `bgr8` 彩色原图 |
 | `color/compressed` | `sensor_msgs/CompressedImage` | JPEG 彩色图 |
-| `color/camera_info` | `sensor_msgs/CameraInfo` | 彩色内参/畸变 |
-| `depth/image_raw` | `sensor_msgs/Image` | `16UC1` 深度原图 |
-| `depth/compressed` | `sensor_msgs/CompressedImage` | 无损 16 位 PNG |
-| `depth/camera_info` | `sensor_msgs/CameraInfo` | 深度内参/畸变 |
+| `camera_info` | `sensor_msgs/CameraInfo` | 彩色与配准深度共享的相机内参/畸变 |
+| `color/camera_info` | `sensor_msgs/CameraInfo` | 彩色内参/畸变（兼容别名） |
+| `depth/image_raw` | `sensor_msgs/Image` | 配准到彩色像素坐标系的 `16UC1` 深度原图 |
+| `depth/compressed` | `sensor_msgs/CompressedImage` | 配准到彩色像素坐标系的无损 16 位 PNG |
+| `depth/camera_info` | `sensor_msgs/CameraInfo` | 配准后的深度内参/畸变（与 `camera_info` 一致） |
 | `depth/scale` | `std_msgs/Float32` | 每个 `uint16` 深度单位对应的米数（实测为 `0.0001`） |
 | `info` | `std_msgs/String` | 2 Hz 版本化 JSON，合并彩色/深度内参与 depth scale，供 TeleBox 录制 |
 
 左右命名空间分别为：
 
-- `/io_teleop/camera_d405_left`
-- `/io_teleop/camera_d405_right`
+- `/observation/cameras/left_wrist`
+- `/observation/cameras/right_wrist`
 
 图像话题使用 `RELIABLE + VOLATILE + KEEP_LAST(5)`，`info` 使用
 `RELIABLE + TRANSIENT_LOCAL + KEEP_LAST(1)`。TeleBox 分别将原头部、

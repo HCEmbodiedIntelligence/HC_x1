@@ -100,7 +100,7 @@ def generate_launch_description():
             msg=(
                 "[hc_tj_camera_bridge] reuse external camera_driver -> direct to "
                 "/observation/cameras/head/color/compressed, /observation/cameras/head/depth/compressed, "
-                "/observation/cameras/head/calibration & extrinsics"
+                "/observation/cameras/head/camera_info & base_link TransformStamped extrinsics"
             )
         ),
         head_compressor,
