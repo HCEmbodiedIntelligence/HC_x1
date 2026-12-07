@@ -6,8 +6,8 @@
 | --- | --- | --- |
 | `/action/joint_states` | `/io_teleop/joint_cmd` | `sensor_msgs/msg/JointState` |
 | `/action/base/command` | 底盘 Redis 桥 | `std_msgs/msg/Float64MultiArray` |
-| `/action/left_hand/joint_states` | 左 OmniHand 驱动（仅接受 `gripper`/`gripper_bin`） | `sensor_msgs/msg/JointState` |
-| `/action/right_hand/joint_states` | 右 OmniHand 驱动（仅接受 `gripper`/`gripper_bin`） | `sensor_msgs/msg/JointState` |
+| `/action/left_hand/joint_states` | 左 OmniHand 驱动（10 物理手指关节连续值 + `gripper_bin`） | `sensor_msgs/msg/JointState` |
+| `/action/right_hand/joint_states` | 右 OmniHand 驱动（10 物理手指关节连续值 + `gripper_bin`） | `sensor_msgs/msg/JointState` |
 
 关节命令是专用平滑节点唯一拥有的 X1 私有输出。控制适配器不会转发机械臂关节命令；它与相机适配器分属独立进程，图像回调不会阻塞关节反馈、手指或底盘。关节反馈使用 Reliable + `KEEP_LAST(1)`，兼容 IK 订阅者且不积压旧帧。
 

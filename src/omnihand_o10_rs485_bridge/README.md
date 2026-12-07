@@ -61,14 +61,14 @@ ros2 launch omnihand_o10_rs485_bridge omnihand_o10_rs485_bridge.launch.py \
 
 | 类型 | 话题 | 说明 |
 |------|------|------|
-| 订阅 | `/action/left_hand/joint_states` | 左手开合指令，仅包含 `gripper`（连续值 `0~1`）和 `gripper_bin`（`0` 张开 / `1` 闭合） |
-| 订阅 | `/action/right_hand/joint_states` | 右手开合指令，仅包含 `gripper`（连续值 `0~1`）和 `gripper_bin`（`0` 张开 / `1` 闭合） |
+| 订阅 | `/action/left_hand/joint_states` | 左手 10 个物理手指关节连续目标（rad）+ 可选 `gripper_bin`（`0` 张开 / `1` 闭合） |
+| 订阅 | `/action/right_hand/joint_states` | 右手 10 个物理手指关节连续目标（rad）+ 可选 `gripper_bin`（`0` 张开 / `1` 闭合） |
 | 订阅 | `/control/vr/io_data` | 可选扳机模式：左右中指（握把）扳机分别控制左右手 |
 | 发布 | `/observation/hands/vibration_feedback` | 可选（默认关闭）：外骨骼震动反馈 `Float64MultiArray[10]`（0–4 右手五指，5–9 左手五指，范围 0–10），需 `enable_vibration_feedback:=true` 开启 |
 | 发布 | `/observation/hands/joint_states` | `JointState`，实际反馈换算的 20 个主动关节角（右 10 + 左 10，rad），默认 **30 Hz**，仅在已启用灵巧手均收到新的完整 10 轴回包后发布 |
 | 发布 | `/observation/hands/triggers` | 仅扳机直控模式；`PoseArray`，`poses[0]=左`、`poses[1]=右` |
 
-收到 `/action/{left,right}_hand/joint_states` 的 `gripper` / `gripper_bin` 指令后，按标定张开/闭合电机位置线性插值，**100 Hz（10ms）** 周期下发 `SetAllJointMotorPosi`；不再接收 10 轴外骨骼手指角度输入。初始化完成且尚未收到有效手指指令时，自动通过 `GetAllJointMotorPosi` 只读轮询实际位置。实际手指关节状态默认 **30 Hz** 发布到 `/observation/hands/joint_states`，仅在所有已启用手均收到新的完整 10 轴回包后才发布，避免重复发布旧缓存。触觉通过 `GetTactileSensorData` 读取，默认关闭（`enable_vibration_feedback:=false`），避免同步串口读取阻塞主循环；按需开启时默认 **10 Hz** 发布到 `/observation/hands/vibration_feedback`（**BEST_EFFORT**）。
+收到 `/action/{left,right}_hand/joint_states` 后，提取 10 个物理手指关节的连续目标值（rad）经映射表线性插值到电机位置 0–4096（自动忽略 `gripper_bin` 二值标记），**100 Hz（10ms）** 周期下发 `SetAllJointMotorPosi`；初始化完成且尚未收到有效手指指令时，自动通过 `GetAllJointMotorPosi` 只读轮询实际位置。实际手指关节状态默认 **30 Hz** 发布到 `/observation/hands/joint_states`，仅在所有已启用手均收到新的完整 10 轴回包后才发布，避免重复发布旧缓存。触觉通过 `GetTactileSensorData` 读取，默认关闭（`enable_vibration_feedback:=false`），避免同步串口读取阻塞主循环；按需开启时默认 **10 Hz** 发布到 `/observation/hands/vibration_feedback`（**BEST_EFFORT**）。
 
 ## 参数
 
@@ -84,7 +84,7 @@ ros2 launch omnihand_o10_rs485_bridge omnihand_o10_rs485_bridge.launch.py \
 | `hand_joint_state_topic` | `/observation/hands/joint_states` | 实际手指关节状态话题 |
 | `hand_joint_state_rate_hz` | `30.0` | 实际手指关节状态发布频率（Hz） |
 | `hand_trigger_topic` | `/observation/hands/triggers` | 标准 `geometry_msgs/msg/PoseArray` 中指扳机话题 |
-| `use_binary_gripper` | `true` | `true` 使用 `gripper_bin`（0/1）驱动，`false` 使用 `gripper` 连续值线性插值驱动 |
+| `ignore_placeholder_finger_cmd` | `true` | 是否忽略全零占位手指指令（检查时自动跳过 `gripper_bin`） |
 | `enable_vr_trigger_control` | `false` | 启用 VR 中指（握把）扳机线性控制；启用后屏蔽标准手指命令 |
 | `vr_data_topic` | `/control/vr/io_data` | `io_msgs2/msg/VrData` 输入话题，仅启用扳机直控时订阅 |
 | `vr_close_time_sec` | `0.6` | 从张开到握拳的最短线性过渡时间 |

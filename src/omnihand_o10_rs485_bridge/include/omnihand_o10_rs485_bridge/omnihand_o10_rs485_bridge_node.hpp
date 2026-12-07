@@ -69,7 +69,8 @@ class OmniHandO10Rs485BridgeNode : public rclcpp::Node {
   std::string hand_joint_state_topic_{"/observation/hands/joint_states"};
   double hand_joint_state_rate_hz_{30.0};
   std::string hand_trigger_topic_{"/observation/hands/triggers"};
-  bool use_binary_gripper_{true};
+  bool ignore_placeholder_finger_cmd_{true};
+  double placeholder_joint_threshold_{0.05};
   bool enable_vr_trigger_control_{false};
   std::string vr_data_topic_{"/control/vr/io_data"};
   double vr_axis_min_{0.0};

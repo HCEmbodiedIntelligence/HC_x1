@@ -128,101 +128,73 @@ inline std::vector<FingerMapping> leftFingerRange() {
   };
 }
 
-/// 右手 gripper=0/1 标定电机位置（与实机标定一致）。
-inline const std::vector<int16_t> &rightGripperOpenMotorPos() {
-  static const std::vector<int16_t> kPos = {
-      3800, 4096, 4096, 1899, 4096, 4096, 4096, 4096, 0, 4096};
-  return kPos;
-}
-
-inline const std::vector<int16_t> &rightGripperClosedMotorPos() {
-  static const std::vector<int16_t> kPos = {
-      3800, 4096, 66, 1899, 2300, 2300, 1932, 604, 2094, 408};
-  return kPos;
-}
-
-/// 左手 gripper=0/1 标定电机位置（由 leftFingerRange 与 X1 标定角度换算）。
-inline const std::vector<int16_t> &leftGripperOpenMotorPos() {
-  static const std::vector<int16_t> kPos = {
-      4096, 4096, 4096, 4096, 4096, 4096, 0, 4096, 4096, 4096};
-  return kPos;
-}
-
-inline const std::vector<int16_t> &leftGripperClosedMotorPos() {
-  static const std::vector<int16_t> kPos = {
-      800, 0, 0, 0, 0, 0, 4096, 0, 0, 0};
-  return kPos;
-}
-
-inline std::vector<double> interpolateGripperMotorPos(bool is_left, double closure) {
-  closure = std::clamp(closure, 0.0, 1.0);
-  const auto &open = is_left ? leftGripperOpenMotorPos() : rightGripperOpenMotorPos();
-  const auto &closed = is_left ? leftGripperClosedMotorPos() : rightGripperClosedMotorPos();
-  std::vector<double> positions;
-  positions.reserve(open.size());
-  for (size_t i = 0; i < open.size(); ++i) {
-    positions.push_back(static_cast<double>(open[i]) +
-                        closure * static_cast<double>(closed[i] - open[i]));
-  }
-  return positions;
-}
-
-inline bool updateFingerDirectionsFromGripperJointState(
-    bool is_left,
+/// 根据 ROS JointState（10 个物理手指关节连续目标 + 可选 gripper_bin）线性映射为 10 路电机位置 [0, 4096]。
+inline bool updateFingerDirectionsFromJointState(
+    const std::vector<FingerMapping> &finger_range,
     const std::vector<std::string> &msg_names,
     const std::vector<double> &msg_positions,
-    bool use_binary,
     std::vector<double> &finger_directions) {
   if (msg_names.empty() || msg_names.size() != msg_positions.size()) {
     return false;
   }
 
-  bool seen_gripper = false;
-  bool seen_gripper_bin = false;
-  double gripper_val = 0.0;
-  double gripper_bin_val = 0.0;
-
+  std::unordered_map<std::string, double> joint_dic;
+  joint_dic.reserve(msg_names.size());
   for (size_t i = 0; i < msg_names.size(); ++i) {
-    const std::string &name = msg_names[i];
     const double value = msg_positions[i];
     if (!std::isfinite(value)) {
       return false;
     }
-    if (name == "gripper") {
-      if (seen_gripper || value < -1e-6 || value > 1.0 + 1e-6) {
-        return false;
-      }
-      seen_gripper = true;
-      gripper_val = std::clamp(value, 0.0, 1.0);
-    } else if (name == "gripper_bin") {
-      if (seen_gripper_bin) {
-        return false;
-      }
-      if (std::abs(value) <= 1e-6) {
-        gripper_bin_val = 0.0;
-      } else if (std::abs(value - 1.0) <= 1e-6) {
-        gripper_bin_val = 1.0;
-      } else {
-        return false;
-      }
-      seen_gripper_bin = true;
-    } else {
+    if (!joint_dic.emplace(msg_names[i], value).second) {
       return false;
     }
   }
 
-  if (!seen_gripper && !seen_gripper_bin) {
+  const auto bin_it = joint_dic.find("gripper_bin");
+  if (bin_it != joint_dic.end()) {
+    const double bin_val = bin_it->second;
+    if (std::abs(bin_val) > 1e-6 && std::abs(bin_val - 1.0) > 1e-6) {
+      return false;
+    }
+  }
+
+  bool has_physical_finger = false;
+  for (const auto &mapping : finger_range) {
+    for (const auto &name : mapping.joint_names) {
+      if (joint_dic.find(name) != joint_dic.end()) {
+        has_physical_finger = true;
+        break;
+      }
+    }
+    if (has_physical_finger) {
+      break;
+    }
+  }
+  if (!has_physical_finger) {
     return false;
   }
 
-  double closure = 0.0;
-  if (use_binary) {
-    closure = seen_gripper_bin ? gripper_bin_val : (gripper_val >= 0.5 ? 1.0 : 0.0);
-  } else {
-    closure = seen_gripper ? gripper_val : gripper_bin_val;
+  std::vector<double> next_directions;
+  next_directions.reserve(finger_range.size());
+  for (const auto &mapping : finger_range) {
+    double sum = 0.0;
+    for (const auto &name : mapping.joint_names) {
+      const auto it = joint_dic.find(name);
+      if (it != joint_dic.end()) {
+        sum += it->second;
+      }
+    }
+    const double in_span = mapping.input_range.second - mapping.input_range.first;
+    double t = 0.0;
+    if (std::abs(in_span) > 1e-9) {
+      t = (sum - mapping.input_range.first) / in_span;
+      t = std::clamp(t, 0.0, 1.0);
+    }
+    next_directions.push_back(
+        mapping.output_range.first +
+        t * (mapping.output_range.second - mapping.output_range.first));
   }
-
-  finger_directions = interpolateGripperMotorPos(is_left, closure);
+  finger_directions = std::move(next_directions);
   return true;
 }
 

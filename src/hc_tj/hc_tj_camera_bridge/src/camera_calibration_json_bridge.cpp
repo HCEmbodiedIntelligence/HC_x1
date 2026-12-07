@@ -155,7 +155,7 @@ public:
       "translation_unit", "unspecified");
     extrinsics_direction_ = declare_parameter<std::string>(
       "extrinsics_direction", "unspecified");
-    const double publish_rate_hz = declare_parameter<double>("publish_rate_hz", 2.0);
+    const double publish_rate_hz = declare_parameter<double>("publish_rate_hz", 100.0);
 
     publish_robot_static_tf_ = declare_parameter<bool>("publish_robot_static_tf", true);
     robot_common_frame_ = declare_parameter<std::string>("robot_common_frame", "zhi_Link");
@@ -231,14 +231,14 @@ public:
       std::bind(&CameraCalibrationJsonBridge::on_joint_states, this, std::placeholders::_1));
 
     const auto info_period = std::chrono::duration_cast<std::chrono::nanoseconds>(
-      std::chrono::duration<double>(1.0 / std::min(publish_rate_hz, 2.0)));
+      std::chrono::duration<double>(1.0 / publish_rate_hz));
     timer_ = create_wall_timer(
       info_period, std::bind(&CameraCalibrationJsonBridge::publish_cached, this));
 
     RCLCPP_INFO(
       get_logger(),
-      "head camera info: %s -> %s (CameraInfo, reliable/transient_local/1)",
-      input_topic_.c_str(), camera_info_topic_.c_str());
+      "head camera info: %s -> %s (CameraInfo, reliable/transient_local/1, %.1f Hz)",
+      input_topic_.c_str(), camera_info_topic_.c_str(), publish_rate_hz);
     RCLCPP_INFO(
       get_logger(),
       "dynamic base_link extrinsics from %s: head=%s (frame_id=%s)",

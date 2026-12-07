@@ -107,59 +107,86 @@ int main() {
     assert(!omnihand_o10_rs485_bridge::isCompleteFiniteJointPositions(with_nan));
   }
 
-  // Gripper / gripper_bin command validation and mapping
+  // 10 physical finger joints + gripper_bin validation and continuous mapping
   {
+    const auto r_range = omnihand_o10_rs485_bridge::rightFingerRange();
+    const auto l_range = omnihand_o10_rs485_bridge::leftFingerRange();
+
+    std::vector<std::string> r_names = {
+        "R_thumb_roll_joint",  "R_thumb_abad_joint",  "R_thumb_mcp_joint",
+        "R_index_abad_joint",  "R_index_pip_joint",   "R_middle_pip_joint",
+        "R_ring_abad_joint",   "R_ring_pip_joint",    "R_pinky_abad_joint",
+        "R_pinky_pip_joint",   "gripper_bin"};
+    std::vector<double> r_open = {
+        0.46475, -1.642, 0.0, -0.08708984375, 0.0,
+        0.0,     0.13,   0.0, 0.13,           0.0, 0.0};
+    std::vector<double> r_mid = {
+        0.46475, -1.642, 0.5, -0.08708984375, 1.25,
+        1.25,    0.09,   1.25, 0.09,          1.25, 0.0};
+    std::vector<double> r_closed = {
+        0.46475, -1.642, 1.0, -0.08708984375, 2.5,
+        2.5,     0.05,   2.5, 0.05,           2.5, 1.0};
+
     std::vector<double> right_dirs;
-    std::vector<double> left_dirs;
-    assert(omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
-        false, {"gripper", "gripper_bin"}, {0.0, 0.0}, true, right_dirs));
+    assert(omnihand_o10_rs485_bridge::updateFingerDirectionsFromJointState(
+        r_range, r_names, r_open, right_dirs));
     assert(right_dirs.size() == 10 && right_dirs[2] == 4096.0);
-    assert(omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
-        false, {"gripper", "gripper_bin"}, {1.0, 1.0}, true, right_dirs));
-    assert(right_dirs.size() == 10 && right_dirs[2] == 66.0);
 
-    // Binary mode follows gripper_bin (0.4 with bin=0 stays open); continuous follows gripper.
-    assert(omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
-        false, {"gripper", "gripper_bin"}, {0.4, 0.0}, true, right_dirs));
-    assert(right_dirs[2] == 4096.0);
-    assert(omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
-        false, {"gripper", "gripper_bin"}, {0.5, 0.0}, false, right_dirs));
-    assert(std::abs(right_dirs[2] - 2081.0) < 1e-9);
+    // Intermediate continuous finger positions work regardless of gripper_bin=0/1.
+    assert(omnihand_o10_rs485_bridge::updateFingerDirectionsFromJointState(
+        r_range, r_names, r_mid, right_dirs));
+    assert(std::abs(right_dirs[2] - 2048.0) < 1e-9);
+    assert(std::abs(right_dirs[4] - 2048.0) < 1e-9);
 
-    // Left hand uses left calibrated endpoints.
-    assert(omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
-        true, {"gripper", "gripper_bin"}, {0.0, 0.0}, true, left_dirs));
-    assert(left_dirs[0] == 4096.0 && left_dirs[6] == 0.0);
-    assert(omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
-        true, {"gripper", "gripper_bin"}, {1.0, 1.0}, true, left_dirs));
-    assert(left_dirs[0] == 800.0 && left_dirs[6] == 4096.0);
+    // Changing gripper_bin alone preserves identical motor targets for identical finger rad.
+    auto r_mid_bin1 = r_mid;
+    r_mid_bin1.back() = 1.0;
+    std::vector<double> right_dirs_bin1;
+    assert(omnihand_o10_rs485_bridge::updateFingerDirectionsFromJointState(
+        r_range, r_names, r_mid_bin1, right_dirs_bin1));
+    assert(right_dirs_bin1 == right_dirs);
 
-    // Reject legacy 10-finger / 16-finger commands without altering existing state.
+    assert(omnihand_o10_rs485_bridge::updateFingerDirectionsFromJointState(
+        r_range, r_names, r_closed, right_dirs));
+    assert(right_dirs[2] == 0.0 && right_dirs[6] == 0.0);
+
+    // Left hand 10 joints + gripper_bin.
+    std::vector<std::string> l_names = {
+        "L_thumb_roll_joint",  "L_thumb_abad_joint",  "L_thumb_mcp_joint",
+        "L_index_abad_joint",  "L_index_pip_joint",   "L_middle_pip_joint",
+        "L_ring_abad_joint",   "L_ring_pip_joint",    "L_pinky_abad_joint",
+        "L_pinky_pip_joint",   "gripper_bin"};
+    std::vector<double> l_closed = {
+        -1.121, 1.642, -1.0, 0.13, 2.5, 2.5, -0.05, 2.5, 0.05, 2.5, 1.0};
+    std::vector<double> left_dirs;
+    assert(omnihand_o10_rs485_bridge::updateFingerDirectionsFromJointState(
+        l_range, l_names, l_closed, left_dirs));
+    assert(left_dirs.size() == 10 && left_dirs[0] == 800.0 && left_dirs[6] == 4096.0);
+
+    // Also accepts 16+ joint messages when physical joints are present.
+    const auto r_names16 = rightJointNames16();
+    assert(omnihand_o10_rs485_bridge::updateFingerDirectionsFromJointState(
+        r_range, r_names16, std::vector<double>(r_names16.size(), 0.2), right_dirs));
+
+    // Reject gripper-only payload lacking physical finger joints without altering state.
     const auto saved_right = right_dirs;
-    const auto r_names = rightJointNames16();
-    const auto l_names = leftJointNames16();
-    assert(!omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
-        false, r_names, std::vector<double>(r_names.size(), 0.0), true, right_dirs));
-    assert(right_dirs == saved_right);
-    assert(!omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
-        true, l_names, std::vector<double>(l_names.size(), 0.0), true, left_dirs));
-
-    // Reject duplicate names, NaN, out-of-range gripper, non-binary gripper_bin, unknown joints.
-    assert(!omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
-        false, {"gripper", "gripper"}, {0.0, 1.0}, true, right_dirs));
-    assert(!omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
-        false, {"gripper", "gripper_bin"},
-        {std::numeric_limits<double>::quiet_NaN(), 0.0}, true, right_dirs));
-    assert(!omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
-        false, {"gripper", "gripper_bin"}, {1.5, 1.0}, true, right_dirs));
-    assert(!omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
-        false, {"gripper", "gripper_bin"}, {0.5, 0.5}, true, right_dirs));
-    assert(!omnihand_o10_rs485_bridge::updateFingerDirectionsFromGripperJointState(
-        false, {"gripper", "gripper_bin", "R_ban"}, {0.0, 0.0, 0.0}, true, right_dirs));
+    assert(!omnihand_o10_rs485_bridge::updateFingerDirectionsFromJointState(
+        r_range, {"gripper", "gripper_bin"}, {0.5, 1.0}, right_dirs));
     assert(right_dirs == saved_right);
 
-    printMotorArray("  右手 gripper=1:", right_dirs);
-    printMotorArray("  左手 gripper=1:", left_dirs);
+    // Reject duplicate names, NaN, invalid gripper_bin, or mismatched array lengths.
+    assert(!omnihand_o10_rs485_bridge::updateFingerDirectionsFromJointState(
+        r_range, {"R_thumb_mcp_joint", "R_thumb_mcp_joint"}, {0.0, 1.0}, right_dirs));
+    assert(!omnihand_o10_rs485_bridge::updateFingerDirectionsFromJointState(
+        r_range, {"R_thumb_mcp_joint"}, {std::numeric_limits<double>::quiet_NaN()}, right_dirs));
+    assert(!omnihand_o10_rs485_bridge::updateFingerDirectionsFromJointState(
+        r_range, {"R_thumb_mcp_joint", "gripper_bin"}, {0.5, 0.5}, right_dirs));
+    assert(!omnihand_o10_rs485_bridge::updateFingerDirectionsFromJointState(
+        r_range, r_names, {0.0}, right_dirs));
+    assert(right_dirs == saved_right);
+
+    printMotorArray("  右手 fingers(closed)+gripper_bin=1:", right_dirs);
+    printMotorArray("  左手 fingers(closed)+gripper_bin=1:", left_dirs);
   }
 
   return 0;

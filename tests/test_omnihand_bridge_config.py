@@ -25,12 +25,12 @@ class OmniHandBridgeConfigTests(unittest.TestCase):
 
         self.assertIn('declare_parameter<bool>("enable_vibration_feedback", false)', cpp)
         self.assertIn('declare_parameter<double>("hand_joint_state_rate_hz", 30.0)', cpp)
-        self.assertIn('declare_parameter<bool>("use_binary_gripper", true)', cpp)
-        self.assertIn("updateFingerDirectionsFromGripperJointState", cpp)
-        self.assertNotIn("updateFingerDirectionsFromJointState", cpp)
+        self.assertIn('declare_parameter<bool>("ignore_placeholder_finger_cmd", true)', cpp)
+        self.assertIn("updateFingerDirectionsFromJointState", cpp)
+        self.assertNotIn("updateFingerDirectionsFromGripperJointState", cpp)
         self.assertIn("bool enable_vibration_feedback_{false};", hpp)
         self.assertIn("double hand_joint_state_rate_hz_{30.0};", hpp)
-        self.assertIn("bool use_binary_gripper_{true};", hpp)
+        self.assertIn("bool ignore_placeholder_finger_cmd_{true};", hpp)
 
     def test_launch_file_declares_tactile_off_and_30hz_hand_state_defaults(self):
         try:
@@ -61,7 +61,6 @@ class OmniHandBridgeConfigTests(unittest.TestCase):
         self.assertEqual(declared["hand_joint_state_rate_hz"], "30.0")
         self.assertEqual(declared["vibration_rate_hz"], "10.0")
         self.assertEqual(declared["enable_vr_trigger_control"], "false")
-        self.assertEqual(declared["use_binary_gripper"], "true")
         self.assertEqual(len(nodes), 1)
 
 
