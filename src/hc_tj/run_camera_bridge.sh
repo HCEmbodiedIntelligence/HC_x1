@@ -44,6 +44,16 @@ require_file "${TELEOP_WS}/install/setup.bash"
 set +u
 # shellcheck disable=SC1091
 source /opt/ros/humble/setup.bash
+for extra_ws in \
+  "${HOME}/Programs/ROSCommonInterface/install/setup.bash" \
+  "${HOME}/Programs/ROS2_WS/install/setup.bash" \
+  "${HOME}/Projects/ROS2_WS/install/setup.bash"; do
+  if [[ -f "${extra_ws}" ]]; then
+    # shellcheck disable=SC1090
+    source "${extra_ws}"
+    break
+  fi
+done
 # shellcheck disable=SC1091
 source "${TELEOP_WS}/install/setup.bash"
 set -u

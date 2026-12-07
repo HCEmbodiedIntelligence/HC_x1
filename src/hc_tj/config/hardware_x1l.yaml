@@ -1,0 +1,89 @@
+# X1L 真机硬件配置（Marvin 双臂 + JointDriver 4 自由度腰部）
+robot_name: hc_tj_x1l
+
+marvin_sdk_path: vendor/marvin
+kinematics_config_path: /home/niic/Programs/AGIInterface/Config/ccs_m6_40.MvKDCfg
+
+robot_ip: [192, 168, 3, 190]
+
+# position: 位置跟随 | impedance: 关节阻抗
+control_mode: impedance
+joint_vel_ratio: 100
+joint_acc_ratio: 100
+
+control_rate_hz: 100
+reset_interpolation_steps: 200
+reset_interpolation_ms: 10
+auto_home_on_start: false
+
+# SDK Arm A = 左臂, Arm B = 右臂
+left_arm:
+  sdk_arm: A
+  arm_joints:
+    - Joint1_L
+    - Joint2_L
+    - Joint3_L
+    - Joint4_L
+    - Joint5_L
+    - Joint6_L
+    - Joint7_L
+  rest_j_pos: [0.511018, 1.046380, -0.183758, -1.935924, 0.261667, 0.184824, -0.002703]
+
+right_arm:
+  sdk_arm: B
+  arm_joints:
+    - Joint1_R
+    - Joint2_R
+    - Joint3_R
+    - Joint4_R
+    - Joint5_R
+    - Joint6_R
+    - Joint7_R
+  rest_j_pos: [-0.510775, -1.046212, 0.183595, -1.935930, -0.261666, 0.184824, 0.002703]
+
+# X1L 腰部由 JointDriver 驱动：3 轴折叠 (body_flex) + 1 轴旋转 (body_twist)
+waist:
+  protocol: speed_j
+  redis_host: 127.0.0.1
+  redis_port: 6379
+  status_in_degrees: true
+  command_rate_hz: 50
+  max_velocity_deg_s: 20.0
+  speed_j_kp: 2.0
+  speed_j_deadband_deg: 0.15
+  cmd_timeout_sec: 0.25
+  state_timeout_sec: 0.5
+  home_timeout_sec: 20.0
+  home_tolerance_deg: 0.5
+  channels:
+    - name: body_flex
+      joints: [JGJ_Joint, QGJ_Joint, YGJ_Joint]
+      redis_key_command: body_flex_move
+      redis_key_status: body_flex_status
+      joint_limits_lower_deg: [-60.0, 0.0, -104.0]
+      joint_limits_upper_deg: [33.0, 133.0, 62.0]
+      rest_j_pos: [-0.45, 0.90, -0.45]
+    - name: body_twist
+      joints: [QG_Joint]
+      redis_key_command: body_twist_move
+      redis_key_status: body_twist_status
+      joint_limits_lower_deg: [-90.0]
+      joint_limits_upper_deg: [85.0]
+      rest_j_pos: [0.0]
+
+# joint_states 双臂部分顺序（与 x1l.urdf / controller_v23.yml 一致，先右臂后左臂）
+all_joint_names:
+  - Joint1_R
+  - Joint2_R
+  - Joint3_R
+  - Joint4_R
+  - Joint5_R
+  - Joint6_R
+  - Joint7_R
+  - Joint1_L
+  - Joint2_L
+  - Joint3_L
+  - Joint4_L
+  - Joint5_L
+  - Joint6_L
+  - Joint7_L

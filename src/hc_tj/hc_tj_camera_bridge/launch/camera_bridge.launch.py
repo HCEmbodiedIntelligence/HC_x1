@@ -2,7 +2,8 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import LogInfo
+from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
@@ -19,9 +20,14 @@ def _resolve_head_dds_profile(pkg_share: str) -> str:
     return os.path.join(pkg_share, "config", "camera_bridge_transport.xml")
 
 
-def generate_launch_description():
+def _build_nodes(context):
     pkg_share = get_package_share_directory("hc_tj_camera_bridge")
-    config_path = os.path.join(pkg_share, "config", "cameras.yaml")
+    config_arg = LaunchConfiguration("config_file").perform(context).strip()
+    config_path = config_arg if config_arg else os.path.join(pkg_share, "config", "cameras.yaml")
+    enable_wrist = (
+        LaunchConfiguration("enable_wrist_bridges").perform(context).strip().lower()
+        in {"1", "true", "yes", "on"}
+    )
     # Scope the transport profile to the high-bandwidth head image reader.
     # Inherit the unified robot FastDDS profile (~/shm_profile.xml) when
     # present so wired IP updates never require rebuilding this package.
@@ -32,7 +38,7 @@ def generate_launch_description():
         "HC_X1_HEAD_VIDEO_ONLY", "0"
     ).strip().lower() in {"1", "true", "yes", "on"}
 
-    # 注: 不再单独启动 camera_driver，直接复用 /home/niic/Programs/ROS2_WS 外部看门狗驱动的话题
+    # 注: 不再单独启动 camera_driver，直接复用外部看门狗驱动的话题
     head_compressor = Node(
         package="hc_tj_camera_bridge",
         executable="image_jpeg_compressor",
@@ -94,6 +100,8 @@ def generate_launch_description():
                 domain_id,
                 ", ROS_LOCALHOST_ONLY=",
                 localhost_only,
+                ", config=",
+                config_path,
             ]
         ),
         LogInfo(
@@ -120,4 +128,58 @@ def generate_launch_description():
             )
         )
 
-    return LaunchDescription(actions)
+    if enable_wrist:
+        for name, exe in (
+            ("camera_bridge_left_wrist", "image_jpeg_compressor"),
+            ("camera_bridge_right_wrist", "image_jpeg_compressor"),
+        ):
+            actions.append(
+                Node(
+                    package="hc_tj_camera_bridge",
+                    executable=exe,
+                    name=name,
+                    output="screen",
+                    parameters=[config_path],
+                    additional_env={
+                        "ROS_DOMAIN_ID": domain_id,
+                        "ROS_LOCALHOST_ONLY": localhost_only,
+                        "FASTRTPS_DEFAULT_PROFILES_FILE": head_dds_profile,
+                        "FASTDDS_DEFAULT_PROFILES_FILE": head_dds_profile,
+                    },
+                )
+            )
+        if not head_video_only:
+            for name in ("camera_bridge_left_wrist_depth", "camera_bridge_right_wrist_depth"):
+                actions.append(
+                    Node(
+                        package="hc_tj_camera_bridge",
+                        executable="depth_png_compressor",
+                        name=name,
+                        output="screen",
+                        parameters=[config_path],
+                        additional_env={
+                            "ROS_DOMAIN_ID": domain_id,
+                            "ROS_LOCALHOST_ONLY": localhost_only,
+                            "FASTRTPS_DEFAULT_PROFILES_FILE": head_dds_profile,
+                            "FASTDDS_DEFAULT_PROFILES_FILE": head_dds_profile,
+                        },
+                    )
+                )
+
+    return actions
+
+
+def generate_launch_description():
+    return LaunchDescription([
+        DeclareLaunchArgument(
+            "config_file",
+            default_value="",
+            description="可选相机配置 YAML 路径，默认 config/cameras.yaml",
+        ),
+        DeclareLaunchArgument(
+            "enable_wrist_bridges",
+            default_value="false",
+            description="是否桥接左右腕 Orbbec /cameras/Aleft,Aright 相机（X1L 使用）",
+        ),
+        OpaqueFunction(function=_build_nodes),
+    ])

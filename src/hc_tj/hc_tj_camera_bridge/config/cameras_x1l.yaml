@@ -1,0 +1,77 @@
+# X1L 相机桥接配置：复用 /home/niic/Projects/ROS2_WS camera_driver 话题
+camera_bridge_head:
+  ros__parameters:
+    input_topic: "/cameras/eye/color"
+    output_topic: "/observation/cameras/head/color/compressed"
+    jpeg_quality: 80
+    output_format: "jpeg"
+
+camera_bridge_head_depth:
+  ros__parameters:
+    input_topic: "/cameras/eye/depth"
+    output_topic: "/observation/cameras/head/depth/compressed"
+    png_compression: 1
+
+camera_bridge_overhead:
+  ros__parameters:
+    input_topic: "/cameras/Bfront/color"
+    output_topic: "/observation/cameras/overhead/color/compressed"
+    jpeg_quality: 80
+    output_format: "jpeg"
+
+camera_bridge_left_wrist:
+  ros__parameters:
+    input_topic: "/cameras/Aleft/color"
+    output_topic: "/observation/cameras/left_wrist/color/compressed"
+    jpeg_quality: 80
+    output_format: "jpeg"
+
+camera_bridge_left_wrist_depth:
+  ros__parameters:
+    input_topic: "/cameras/Aleft/depth"
+    output_topic: "/observation/cameras/left_wrist/depth/compressed"
+    png_compression: 1
+
+camera_bridge_right_wrist:
+  ros__parameters:
+    input_topic: "/cameras/Aright/color"
+    output_topic: "/observation/cameras/right_wrist/color/compressed"
+    jpeg_quality: 80
+    output_format: "jpeg"
+
+camera_bridge_right_wrist_depth:
+  ros__parameters:
+    input_topic: "/cameras/Aright/depth"
+    output_topic: "/observation/cameras/right_wrist/depth/compressed"
+    png_compression: 1
+
+camera_bridge_head_calibration:
+  ros__parameters:
+    robot_model: "x1l"
+    input_topic: "/cameras/eye/param"
+    camera_info_topic: "/observation/cameras/head/camera_info"
+    left_wrist_camera_info_input_topic: "/cameras/Aleft/param"
+    left_wrist_camera_info_topic: "/observation/cameras/left_wrist/camera_info"
+    right_wrist_camera_info_input_topic: "/cameras/Aright/param"
+    right_wrist_camera_info_topic: "/observation/cameras/right_wrist/camera_info"
+    robot_extrinsics_topic: "/observation/cameras/head/extrinsics"
+    base_frame: "base_link"
+    joint_state_topic: "/observation/joint_states"
+    publish_wrist_extrinsics: true
+    left_wrist_extrinsics_topic: "/observation/cameras/left_wrist/extrinsics"
+    right_wrist_extrinsics_topic: "/observation/cameras/right_wrist/extrinsics"
+    head_camera_frame: "TBXJ_Link"
+    left_wrist_camera_frame: "left_wrist_color_optical_frame"
+    right_wrist_camera_frame: "right_wrist_color_optical_frame"
+    publish_legacy_json: false
+    publish_rate_hz: 100.0
+    color_width: 640
+    color_height: 400
+    depth_width: 640
+    depth_height: 400
+    translation_unit: "mm"
+    extrinsics_direction: "rgb_to_depth"
+    wrist_color_width: 640
+    wrist_color_height: 480
+    rgb_optical_frame: "eye_rgb_optical"
+    publish_robot_static_tf: false

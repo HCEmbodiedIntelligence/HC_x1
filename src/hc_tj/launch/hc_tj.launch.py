@@ -49,6 +49,11 @@ def generate_launch_description():
         default_value='true',
         description='是否允许下发腰部命令；false 为腰部状态只读模式',
     )
+    hardware_config_arg = DeclareLaunchArgument(
+        'hardware_config',
+        default_value='',
+        description='可选 hardware.yaml 路径，默认使用包内 config/hardware.yaml',
+    )
 
     bridge_node = Node(
         package='hc_tj_marvin_bridge_cpp',
@@ -57,6 +62,7 @@ def generate_launch_description():
         output='screen',
         parameters=[
             {
+                'hardware_config_path': LaunchConfiguration('hardware_config'),
                 'connect_arms': ParameterValue(
                     LaunchConfiguration('arms'), value_type=bool
                 ),
@@ -86,5 +92,6 @@ def generate_launch_description():
         right_arm_control_arg,
         waist_arg,
         waist_control_arg,
+        hardware_config_arg,
         bridge_node,
     ])

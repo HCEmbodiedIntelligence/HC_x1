@@ -30,9 +30,20 @@ struct ArmSideConfig {
   std::array<double, 7> rest_j_pos{};
 };
 
-// 腰部走 Redis 对接厂商控制进程的 action 30 (MOVE_SERVOJ)，与 Marvin 双臂 SDK 无关。
+struct WaistChannelConfig {
+  std::string name;
+  std::vector<std::string> joints;
+  std::string redis_key_command;
+  std::string redis_key_status;
+  std::vector<double> limit_lower_deg;
+  std::vector<double> limit_upper_deg;
+  std::vector<double> rest_j_pos_deg;
+};
+
+// 腰部走 Redis 对接厂商控制进程（X1 为 action 30 MOVE_SERVOJ，X1L JointDriver 为 action 26 SPEED_J）。
 struct WaistConfig {
   bool enabled{false};
+  std::string protocol{"servoj"};
   std::vector<std::string> joints;
   std::string redis_host{"127.0.0.1"};
   int redis_port{6379};
@@ -40,6 +51,8 @@ struct WaistConfig {
   std::string redis_key_status{"waist_status"};
   double command_rate_hz{100.0};
   double max_velocity_deg_s{20.0};
+  double speed_j_kp{2.0};
+  double speed_j_deadband_deg{0.15};
   int servo_timeout_ms{100};
   double cmd_timeout_sec{0.25};
   double state_timeout_sec{0.5};
@@ -50,6 +63,7 @@ struct WaistConfig {
   std::vector<double> rest_j_pos_deg;
   double home_timeout_sec{20.0};
   double home_tolerance_deg{0.5};
+  std::vector<WaistChannelConfig> channels;
 };
 
 class HcTjMarvinBridgeNode : public rclcpp::Node {
@@ -84,7 +98,8 @@ class HcTjMarvinBridgeNode : public rclcpp::Node {
   void stop_waist_thread();
   void waist_thread_loop();
   void waist_poll_status();
-  void waist_send_servoj();
+  void waist_send_command();
+  void waist_send_speedj_stop();
   void latch_waist_target(const sensor_msgs::msg::JointState& msg);
   std::vector<double> clamp_waist_deg(const std::vector<double>& deg);
   void home_waist();

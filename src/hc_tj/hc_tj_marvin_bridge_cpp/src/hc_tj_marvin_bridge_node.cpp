@@ -29,6 +29,9 @@ constexpr int kServoJArmId = 3;
 constexpr double kServoJMaxVelocityUpper = 90.0;
 constexpr int kServoJTimeoutMsLower = 10;
 constexpr int kServoJTimeoutMsUpper = 1000;
+constexpr int kSpeedJAction = 26;
+constexpr int kSpeedJArmId = 3;
+constexpr double kSpeedJMaxVelocityUpper = 50.0;
 constexpr int kArmModeVerifyAttempts = 20;
 constexpr int kArmModeVerifyIntervalMs = 100;
 constexpr double kMillimetersToMeters = 0.001;
@@ -243,17 +246,31 @@ HcTjMarvinBridgeNode::HcTjMarvinBridgeNode(const std::string& config_path)
                 "腰部集成开启，joint_states 含 %zu 个关节（双臂 %zu + 腰部 %zu）",
                 published_joint_names_.size(), arm_joint_count_, waist_cfg_.joints.size());
     if (waist_control_enabled_) {
-      RCLCPP_INFO(this->get_logger(),
-                  "腰部控制开启：servoJ (action 30) -> redis %s:%d/%s，%.0fHz，"
-                  "限速 %.1f deg/s，看门狗 %d ms",
-                  waist_cfg_.redis_host.c_str(), waist_cfg_.redis_port,
-                  waist_cfg_.redis_key_command.c_str(), waist_cfg_.command_rate_hz,
-                  waist_cfg_.max_velocity_deg_s, waist_cfg_.servo_timeout_ms);
+      if (waist_cfg_.protocol == "speed_j") {
+        RCLCPP_INFO(this->get_logger(),
+                    "腰部控制开启：speed_j (action 26) -> redis %s:%d (%zu 路)，%.0fHz，"
+                    "kp=%.2f，限速 %.1f deg/s",
+                    waist_cfg_.redis_host.c_str(), waist_cfg_.redis_port,
+                    waist_cfg_.channels.size(), waist_cfg_.command_rate_hz,
+                    waist_cfg_.speed_j_kp, waist_cfg_.max_velocity_deg_s);
+      } else {
+        RCLCPP_INFO(this->get_logger(),
+                    "腰部控制开启：servoJ (action 30) -> redis %s:%d/%s，%.0fHz，"
+                    "限速 %.1f deg/s，看门狗 %d ms",
+                    waist_cfg_.redis_host.c_str(), waist_cfg_.redis_port,
+                    waist_cfg_.redis_key_command.c_str(), waist_cfg_.command_rate_hz,
+                    waist_cfg_.max_velocity_deg_s, waist_cfg_.servo_timeout_ms);
+      }
     } else {
+      std::string status_keys;
+      for (size_t i = 0; i < waist_cfg_.channels.size(); ++i) {
+        if (i > 0) status_keys += ",";
+        status_keys += waist_cfg_.channels[i].redis_key_status;
+      }
       RCLCPP_INFO(this->get_logger(),
-                  "腰部只读模式：从 redis %s:%d/%s 读取状态，不下发腰部命令",
+                  "腰部只读模式：从 redis %s:%d/[%s] 读取状态，不下发腰部命令",
                   waist_cfg_.redis_host.c_str(), waist_cfg_.redis_port,
-                  waist_cfg_.redis_key_status.c_str());
+                  status_keys.c_str());
     }
   }
 }
@@ -320,26 +337,25 @@ void HcTjMarvinBridgeNode::load_config(const std::string& config_path) {
   right_cfg_ = parse_arm_side(root["right_arm"]);
 
   if (const YAML::Node waist = root["waist"]) {
-    waist_cfg_.joints = parse_string_list(waist["joints"]);
-    waist_cfg_.enabled =
-        waist["enabled"] ? waist["enabled"].as<bool>() : !waist_cfg_.joints.empty();
+    waist_cfg_.protocol =
+        waist["protocol"] ? waist["protocol"].as<std::string>() : "servoj";
     if (waist["redis_host"]) {
       waist_cfg_.redis_host = waist["redis_host"].as<std::string>();
     }
     if (waist["redis_port"]) {
       waist_cfg_.redis_port = waist["redis_port"].as<int>();
     }
-    if (waist["redis_key_command"]) {
-      waist_cfg_.redis_key_command = waist["redis_key_command"].as<std::string>();
-    }
-    if (waist["redis_key_status"]) {
-      waist_cfg_.redis_key_status = waist["redis_key_status"].as<std::string>();
-    }
     if (waist["command_rate_hz"]) {
       waist_cfg_.command_rate_hz = waist["command_rate_hz"].as<double>();
     }
     if (waist["max_velocity_deg_s"]) {
       waist_cfg_.max_velocity_deg_s = waist["max_velocity_deg_s"].as<double>();
+    }
+    if (waist["speed_j_kp"]) {
+      waist_cfg_.speed_j_kp = waist["speed_j_kp"].as<double>();
+    }
+    if (waist["speed_j_deadband_deg"]) {
+      waist_cfg_.speed_j_deadband_deg = waist["speed_j_deadband_deg"].as<double>();
     }
     if (waist["servo_timeout_ms"]) {
       waist_cfg_.servo_timeout_ms = waist["servo_timeout_ms"].as<int>();
@@ -353,16 +369,83 @@ void HcTjMarvinBridgeNode::load_config(const std::string& config_path) {
     if (waist["status_in_degrees"]) {
       waist_cfg_.status_in_degrees = waist["status_in_degrees"].as<bool>();
     }
-    waist_cfg_.limit_lower_deg = parse_double_list(waist["joint_limits_lower_deg"]);
-    waist_cfg_.limit_upper_deg = parse_double_list(waist["joint_limits_upper_deg"]);
-    for (const double rad : parse_double_list(waist["rest_j_pos"])) {
-      waist_cfg_.rest_j_pos_deg.push_back(rad * kRad2Deg);
-    }
     if (waist["home_timeout_sec"]) {
       waist_cfg_.home_timeout_sec = waist["home_timeout_sec"].as<double>();
     }
     if (waist["home_tolerance_deg"]) {
       waist_cfg_.home_tolerance_deg = waist["home_tolerance_deg"].as<double>();
+    }
+
+    waist_cfg_.channels.clear();
+    if (const YAML::Node channels = waist["channels"]; channels && channels.IsSequence()) {
+      waist_cfg_.joints.clear();
+      waist_cfg_.limit_lower_deg.clear();
+      waist_cfg_.limit_upper_deg.clear();
+      waist_cfg_.rest_j_pos_deg.clear();
+      bool all_have_rest = true;
+      for (const auto& ch_node : channels) {
+        WaistChannelConfig ch;
+        ch.name = ch_node["name"] ? ch_node["name"].as<std::string>() : "waist";
+        ch.joints = parse_string_list(ch_node["joints"]);
+        ch.redis_key_command = ch_node["redis_key_command"]
+                                   ? ch_node["redis_key_command"].as<std::string>()
+                                   : "";
+        ch.redis_key_status = ch_node["redis_key_status"]
+                                  ? ch_node["redis_key_status"].as<std::string>()
+                                  : "";
+        ch.limit_lower_deg = parse_double_list(ch_node["joint_limits_lower_deg"]);
+        ch.limit_upper_deg = parse_double_list(ch_node["joint_limits_upper_deg"]);
+        const auto rest_rad = parse_double_list(ch_node["rest_j_pos"]);
+        for (const double rad : rest_rad) {
+          ch.rest_j_pos_deg.push_back(rad * kRad2Deg);
+        }
+        if (rest_rad.size() != ch.joints.size()) {
+          all_have_rest = false;
+        }
+        waist_cfg_.joints.insert(waist_cfg_.joints.end(), ch.joints.begin(), ch.joints.end());
+        waist_cfg_.limit_lower_deg.insert(waist_cfg_.limit_lower_deg.end(),
+                                          ch.limit_lower_deg.begin(),
+                                          ch.limit_lower_deg.end());
+        waist_cfg_.limit_upper_deg.insert(waist_cfg_.limit_upper_deg.end(),
+                                          ch.limit_upper_deg.begin(),
+                                          ch.limit_upper_deg.end());
+        waist_cfg_.channels.push_back(std::move(ch));
+      }
+      if (all_have_rest) {
+        for (const auto& ch : waist_cfg_.channels) {
+          waist_cfg_.rest_j_pos_deg.insert(waist_cfg_.rest_j_pos_deg.end(),
+                                           ch.rest_j_pos_deg.begin(),
+                                           ch.rest_j_pos_deg.end());
+        }
+      }
+      waist_cfg_.enabled =
+          waist["enabled"] ? waist["enabled"].as<bool>() : !waist_cfg_.joints.empty();
+    } else {
+      waist_cfg_.joints = parse_string_list(waist["joints"]);
+      waist_cfg_.enabled =
+          waist["enabled"] ? waist["enabled"].as<bool>() : !waist_cfg_.joints.empty();
+      if (waist["redis_key_command"]) {
+        waist_cfg_.redis_key_command = waist["redis_key_command"].as<std::string>();
+      }
+      if (waist["redis_key_status"]) {
+        waist_cfg_.redis_key_status = waist["redis_key_status"].as<std::string>();
+      }
+      waist_cfg_.limit_lower_deg = parse_double_list(waist["joint_limits_lower_deg"]);
+      waist_cfg_.limit_upper_deg = parse_double_list(waist["joint_limits_upper_deg"]);
+      for (const double rad : parse_double_list(waist["rest_j_pos"])) {
+        waist_cfg_.rest_j_pos_deg.push_back(rad * kRad2Deg);
+      }
+      if (!waist_cfg_.joints.empty()) {
+        WaistChannelConfig ch;
+        ch.name = "waist";
+        ch.joints = waist_cfg_.joints;
+        ch.redis_key_command = waist_cfg_.redis_key_command;
+        ch.redis_key_status = waist_cfg_.redis_key_status;
+        ch.limit_lower_deg = waist_cfg_.limit_lower_deg;
+        ch.limit_upper_deg = waist_cfg_.limit_upper_deg;
+        ch.rest_j_pos_deg = waist_cfg_.rest_j_pos_deg;
+        waist_cfg_.channels.push_back(std::move(ch));
+      }
     }
   }
   if (waist_cfg_.joints.empty()) {
@@ -373,25 +456,53 @@ void HcTjMarvinBridgeNode::load_config(const std::string& config_path) {
   waist_target_deg_.assign(waist_cfg_.joints.size(), 0.0);
 }
 
-// action 30 的参数越界时，控制进程会对**每一条**指令抛异常，而且只在自己的 stderr
-// 打一句 JSON parse error，现场极难定位。所以宁可启动即失败。
 void HcTjMarvinBridgeNode::validate_waist_config() const {
   if (!waist_cfg_.enabled) {
     return;
   }
-  if (!(waist_cfg_.max_velocity_deg_s > 0.0 &&
-        waist_cfg_.max_velocity_deg_s <= kServoJMaxVelocityUpper)) {
-    throw std::runtime_error(
-        "waist.max_velocity_deg_s 必须在 (0, " + std::to_string(kServoJMaxVelocityUpper) +
-        "] 内（SDK action 30 限制），当前 " +
-        std::to_string(waist_cfg_.max_velocity_deg_s));
+  if (waist_cfg_.protocol != "servoj" && waist_cfg_.protocol != "speed_j") {
+    throw std::runtime_error("waist.protocol 必须为 'servoj' 或 'speed_j'，当前 " +
+                             waist_cfg_.protocol);
   }
-  if (waist_cfg_.servo_timeout_ms < kServoJTimeoutMsLower ||
-      waist_cfg_.servo_timeout_ms > kServoJTimeoutMsUpper) {
-    throw std::runtime_error(
-        "waist.servo_timeout_ms 必须在 [" + std::to_string(kServoJTimeoutMsLower) + ", " +
-        std::to_string(kServoJTimeoutMsUpper) + "] 内（SDK action 30 限制），当前 " +
-        std::to_string(waist_cfg_.servo_timeout_ms));
+  if (waist_cfg_.channels.empty()) {
+    throw std::runtime_error("waist.channels 不能为空");
+  }
+  for (const auto& ch : waist_cfg_.channels) {
+    if (ch.joints.empty() || ch.redis_key_status.empty() || ch.redis_key_command.empty()) {
+      throw std::runtime_error("waist.channels[" + ch.name + "] 缺少 joints / redis_key");
+    }
+    if (ch.limit_lower_deg.size() != ch.joints.size() ||
+        ch.limit_upper_deg.size() != ch.joints.size()) {
+      throw std::runtime_error("waist.channels[" + ch.name +
+                               "] 限位数组长度必须与 joints 一致");
+    }
+  }
+  if (waist_cfg_.protocol == "servoj") {
+    if (!(waist_cfg_.max_velocity_deg_s > 0.0 &&
+          waist_cfg_.max_velocity_deg_s <= kServoJMaxVelocityUpper)) {
+      throw std::runtime_error(
+          "waist.max_velocity_deg_s 必须在 (0, " + std::to_string(kServoJMaxVelocityUpper) +
+          "] 内（SDK action 30 限制），当前 " +
+          std::to_string(waist_cfg_.max_velocity_deg_s));
+    }
+    if (waist_cfg_.servo_timeout_ms < kServoJTimeoutMsLower ||
+        waist_cfg_.servo_timeout_ms > kServoJTimeoutMsUpper) {
+      throw std::runtime_error(
+          "waist.servo_timeout_ms 必须在 [" + std::to_string(kServoJTimeoutMsLower) + ", " +
+          std::to_string(kServoJTimeoutMsUpper) + "] 内（SDK action 30 限制），当前 " +
+          std::to_string(waist_cfg_.servo_timeout_ms));
+    }
+  } else {
+    if (!(waist_cfg_.max_velocity_deg_s > 0.0 &&
+          waist_cfg_.max_velocity_deg_s <= kSpeedJMaxVelocityUpper)) {
+      throw std::runtime_error(
+          "waist.max_velocity_deg_s (speed_j) 必须在 (0, " +
+          std::to_string(kSpeedJMaxVelocityUpper) + "] 内，当前 " +
+          std::to_string(waist_cfg_.max_velocity_deg_s));
+    }
+    if (!(waist_cfg_.speed_j_kp > 0.0) || waist_cfg_.speed_j_deadband_deg < 0.0) {
+      throw std::runtime_error("waist.speed_j_kp 必须为正且 deadband 非负");
+    }
   }
   const size_t n = waist_cfg_.joints.size();
   if (waist_cfg_.limit_lower_deg.size() != n || waist_cfg_.limit_upper_deg.size() != n) {
@@ -412,11 +523,13 @@ void HcTjMarvinBridgeNode::validate_waist_config() const {
   if (waist_cfg_.command_rate_hz <= 0.0) {
     throw std::runtime_error("waist.command_rate_hz 必须为正");
   }
-  const double period_ms = 1000.0 / waist_cfg_.command_rate_hz;
-  if (period_ms * 3.0 > waist_cfg_.servo_timeout_ms) {
-    RCLCPP_WARN(this->get_logger(),
-                "腰部下发周期 %.1fms 相对看门狗 %dms 余量不足，调度抖动可能误触发伺服失活",
-                period_ms, waist_cfg_.servo_timeout_ms);
+  if (waist_cfg_.protocol == "servoj") {
+    const double period_ms = 1000.0 / waist_cfg_.command_rate_hz;
+    if (period_ms * 3.0 > waist_cfg_.servo_timeout_ms) {
+      RCLCPP_WARN(this->get_logger(),
+                  "腰部下发周期 %.1fms 相对看门狗 %dms 余量不足，调度抖动可能误触发伺服失活",
+                  period_ms, waist_cfg_.servo_timeout_ms);
+    }
   }
 }
 
@@ -783,6 +896,9 @@ void HcTjMarvinBridgeNode::stop_waist_thread() {
   if (waist_thread_.joinable()) {
     waist_thread_.join();
   }
+  if (waist_control_enabled_ && waist_cfg_.protocol == "speed_j") {
+    waist_send_speedj_stop();
+  }
   waist_redis_.reset();
 }
 
@@ -794,14 +910,14 @@ void HcTjMarvinBridgeNode::waist_thread_loop() {
     next += period;
     waist_poll_status();
     if (waist_control_enabled_) {
-      waist_send_servoj();
+      waist_send_command();
     }
     std::this_thread::sleep_until(next);
   }
 }
 
 void HcTjMarvinBridgeNode::waist_poll_status() {
-  if (!waist_redis_) {
+  if (!waist_redis_ || waist_cfg_.channels.empty()) {
     return;
   }
 
@@ -812,32 +928,37 @@ void HcTjMarvinBridgeNode::waist_poll_status() {
     return waist_state_received_;
   }();
 
-  std::string raw;
-  try {
-    const auto value = waist_redis_->get(waist_cfg_.redis_key_status);
-    if (!value) {
-      if (!have_first) {
-        RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
-                             "读不到 %s，joint_states 暂不发布；请确认腰部控制进程在运行",
-                             waist_cfg_.redis_key_status.c_str());
+  std::vector<double> values;
+  values.reserve(waist_cfg_.joints.size());
+  for (const auto& ch : waist_cfg_.channels) {
+    std::string raw;
+    try {
+      const auto value = waist_redis_->get(ch.redis_key_status);
+      if (!value) {
+        if (!have_first) {
+          RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
+                               "读不到 %s，joint_states 暂不发布；请确认腰部控制进程在运行",
+                               ch.redis_key_status.c_str());
+        }
+        return;
       }
+      raw = *value;
+    } catch (const std::exception& e) {
+      RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000, "读取 %s 失败: %s",
+                           ch.redis_key_status.c_str(), e.what());
       return;
     }
-    raw = *value;
-  } catch (const std::exception& e) {
-    RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000, "读取 %s 失败: %s",
-                         waist_cfg_.redis_key_status.c_str(), e.what());
-    return;
-  }
 
-  std::vector<double> values;
-  const auto data = nlohmann::json::parse(raw, nullptr, false);
-  if (data.is_discarded() ||
-      !extract_status_joints(data, waist_cfg_.joints.size(), values)) {
-    RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
-                         "%s 内容无法解析出 %zu 个腰部关节",
-                         waist_cfg_.redis_key_status.c_str(), waist_cfg_.joints.size());
-    return;
+    std::vector<double> ch_values;
+    const auto data = nlohmann::json::parse(raw, nullptr, false);
+    if (data.is_discarded() ||
+        !extract_status_joints(data, ch.joints.size(), ch_values)) {
+      RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
+                           "%s 内容无法解析出 %zu 个腰部关节",
+                           ch.redis_key_status.c_str(), ch.joints.size());
+      return;
+    }
+    values.insert(values.end(), ch_values.begin(), ch_values.end());
   }
 
   if (waist_cfg_.status_in_degrees) {
@@ -855,8 +976,28 @@ void HcTjMarvinBridgeNode::waist_poll_status() {
   }
 }
 
-void HcTjMarvinBridgeNode::waist_send_servoj() {
-  if (!waist_control_enabled_) {
+void HcTjMarvinBridgeNode::waist_send_speedj_stop() {
+  if (!waist_redis_) {
+    return;
+  }
+  for (const auto& ch : waist_cfg_.channels) {
+    const std::vector<double> zeros(ch.joints.size(), 0.0);
+    const nlohmann::json cmd = {
+        {"action", kSpeedJAction},
+        {"armID", kSpeedJArmId},
+        {"params", {{"joint_speed", zeros}}},
+        {"taskID", ++waist_task_id_}};
+    try {
+      waist_redis_->set(ch.redis_key_command, cmd.dump());
+    } catch (const std::exception& e) {
+      RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 1000, "发送 %s 零速停止失败: %s",
+                           ch.redis_key_command.c_str(), e.what());
+    }
+  }
+}
+
+void HcTjMarvinBridgeNode::waist_send_command() {
+  if (!waist_control_enabled_ || !waist_redis_ || waist_cfg_.channels.empty()) {
     return;
   }
 
@@ -876,15 +1017,22 @@ void HcTjMarvinBridgeNode::waist_send_servoj() {
     if (age > waist_cfg_.cmd_timeout_sec) {
       if (waist_streaming_) {
         waist_streaming_ = false;
-        RCLCPP_WARN(this->get_logger(),
-                    "joint_cmd 腰部断流，停止下发；控制器 %d ms 看门狗将接管并保持位置",
-                    waist_cfg_.servo_timeout_ms);
+        if (waist_cfg_.protocol == "speed_j") {
+          waist_send_speedj_stop();
+          RCLCPP_WARN(this->get_logger(),
+                      "joint_cmd 腰部断流，已下发 speed_j 零速保持位置");
+        } else {
+          RCLCPP_WARN(this->get_logger(),
+                      "joint_cmd 腰部断流，停止下发；控制器 %d ms 看门狗将接管并保持位置",
+                      waist_cfg_.servo_timeout_ms);
+        }
       }
       return;
     }
     if (!waist_streaming_) {
       waist_streaming_ = true;
-      RCLCPP_INFO(this->get_logger(), "joint_cmd 腰部就绪，开始下发 servoJ 目标");
+      RCLCPP_INFO(this->get_logger(), "joint_cmd 腰部就绪，开始下发 %s 目标",
+                  waist_cfg_.protocol.c_str());
     }
     target = waist_target_deg_;
   }
@@ -893,27 +1041,65 @@ void HcTjMarvinBridgeNode::waist_send_servoj() {
     return;
   }
 
-  if (!waist_redis_) {
+  const std::vector<double> clamped_deg = clamp_waist_deg(target);
+
+  if (waist_cfg_.protocol == "servoj") {
+    const nlohmann::json cmd = {
+        {"action", kServoJAction},
+        {"armID", kServoJArmId},
+        {"params",
+         {{"joint", clamped_deg},
+          {"timestamp_ns", std::chrono::duration_cast<std::chrono::nanoseconds>(
+                               std::chrono::system_clock::now().time_since_epoch())
+                               .count()},
+          {"max_velocity_deg_s", waist_cfg_.max_velocity_deg_s},
+          {"timeout_ms", waist_cfg_.servo_timeout_ms}}},
+        {"taskID", ++waist_task_id_}};
+    try {
+      waist_redis_->set(waist_cfg_.channels[0].redis_key_command, cmd.dump());
+    } catch (const std::exception& e) {
+      RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 1000, "发送 %s 失败: %s",
+                           waist_cfg_.channels[0].redis_key_command.c_str(), e.what());
+    }
     return;
   }
 
-  const nlohmann::json cmd = {
-      {"action", kServoJAction},
-      {"armID", kServoJArmId},
-      {"params",
-       {{"joint", clamp_waist_deg(target)},
-        {"timestamp_ns", std::chrono::duration_cast<std::chrono::nanoseconds>(
-                             std::chrono::system_clock::now().time_since_epoch())
-                             .count()},
-        {"max_velocity_deg_s", waist_cfg_.max_velocity_deg_s},
-        {"timeout_ms", waist_cfg_.servo_timeout_ms}}},
-      {"taskID", ++waist_task_id_}};
+  std::vector<double> cur_rad;
+  {
+    std::lock_guard<std::mutex> lock(waist_state_mutex_);
+    if (!waist_state_received_ || waist_state_rad_.size() != clamped_deg.size()) {
+      return;
+    }
+    cur_rad = waist_state_rad_;
+  }
 
-  try {
-    waist_redis_->set(waist_cfg_.redis_key_command, cmd.dump());
-  } catch (const std::exception& e) {
-    RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 1000, "发送 %s 失败: %s",
-                         waist_cfg_.redis_key_command.c_str(), e.what());
+  const double max_vel_rad_s = waist_cfg_.max_velocity_deg_s * kDeg2Rad;
+  const double deadband_rad = waist_cfg_.speed_j_deadband_deg * kDeg2Rad;
+  size_t offset = 0;
+  for (const auto& ch : waist_cfg_.channels) {
+    std::vector<double> speeds;
+    speeds.reserve(ch.joints.size());
+    for (size_t j = 0; j < ch.joints.size(); ++j) {
+      const size_t idx = offset + j;
+      const double err_rad = clamped_deg[idx] * kDeg2Rad - cur_rad[idx];
+      double vel = 0.0;
+      if (std::abs(err_rad) > deadband_rad) {
+        vel = std::clamp(waist_cfg_.speed_j_kp * err_rad, -max_vel_rad_s, max_vel_rad_s);
+      }
+      speeds.push_back(vel);
+    }
+    offset += ch.joints.size();
+    const nlohmann::json cmd = {
+        {"action", kSpeedJAction},
+        {"armID", kSpeedJArmId},
+        {"params", {{"joint_speed", speeds}}},
+        {"taskID", ++waist_task_id_}};
+    try {
+      waist_redis_->set(ch.redis_key_command, cmd.dump());
+    } catch (const std::exception& e) {
+      RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 1000, "发送 %s 失败: %s",
+                           ch.redis_key_command.c_str(), e.what());
+    }
   }
 }
 
@@ -1182,6 +1368,9 @@ void HcTjMarvinBridgeNode::home_waist() {
     sleep_ms(20);
   }
 
+  if (waist_cfg_.protocol == "speed_j") {
+    waist_send_speedj_stop();
+  }
   // 松开后若遥操作仍在发 joint_cmd，腰部会立刻回到跟随；没有的话由看门狗保持位置
   waist_homing_.store(false);
   {

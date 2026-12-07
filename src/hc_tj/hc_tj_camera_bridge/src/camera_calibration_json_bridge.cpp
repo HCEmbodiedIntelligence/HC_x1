@@ -103,6 +103,92 @@ inline tf2::Transform compute_x1_arm_fk_from_arm0(const std::array<double, 7> & 
   return j1 * j2 * j3 * j4 * j5 * j6 * j7 * link7_to_flange;
 }
 
+inline tf2::Transform compute_x1l_base_to_qg(
+  double jgj, double qgj, double ygj, double qg)
+{
+  const tf2::Transform t_cad = make_transform_xyz_rpy(
+    {0.0, 0.0, 0.0, 1.5707963267948966, 0.0, 0.0});
+  const tf2::Transform t_jgj = make_revolute_transform(
+    0.0700000000002021, 0.310000000000231, 0.0758999999999995,
+    0.0, 0.0, 0.0, 0.0, 0.0, -1.0, jgj);
+  const tf2::Transform t_qgj = make_revolute_transform(
+    0.0, 0.359999999999999, -0.1459,
+    0.0, 0.0, 0.0, 0.0, 0.0, -1.0, qgj);
+  const tf2::Transform t_ygj = make_revolute_transform(
+    0.0, 0.349999999922796, -0.00549999999999794,
+    0.0, 0.0, 0.0, 0.0, 0.0, -1.0, ygj);
+  const tf2::Transform t_qg = make_revolute_transform(
+    0.0, 0.217400000077227, 0.0754999999999916,
+    0.0, 0.0, 0.0, 0.0, -1.0, 0.0, qg);
+  return t_cad * t_jgj * t_qgj * t_ygj * t_qg;
+}
+
+inline tf2::Transform compute_x1l_qg_to_head(double jb, double tb)
+{
+  const tf2::Transform t_jb = make_revolute_transform(
+    -0.0180000000000929, 0.253600000000001, 0.0,
+    0.0, 0.0, 0.0, 0.0, 1.0, 0.0, jb);
+  const tf2::Transform t_tb = make_revolute_transform(
+    0.0155000000000004, 0.0325000000000228, -0.0370000000000006,
+    0.0, 0.0, 0.0, 0.0, 0.0, -1.0, tb);
+  const tf2::Transform t_tbxj = make_transform_xyz_rpy(
+    {0.0668135734478871, 0.0439354299890453, 0.0465624998885887,
+     0.52359877559825, 1.5707963267949, 0.0});
+  return t_jb * t_tb * t_tbxj;
+}
+
+inline tf2::Transform compute_x1l_qg_to_left_wrist_cam(const std::array<double, 7> & q)
+{
+  const tf2::Transform t_zb = make_transform_xyz_rpy(
+    {0.0, 0.0950996147617582, -0.0404999999999971, 3.1414, 0.0, 0.0});
+  const tf2::Transform j1 = make_revolute_transform(
+    0.0, 0.0, 0.1586, 0.0, 0.0, 1.5707, 0.0, 0.0, 1.0, q[0]);
+  const tf2::Transform j2 = make_revolute_transform(
+    0.0, 0.0, 0.0, 1.5708, 1.5708, 0.0, 0.0, 0.0, 1.0, q[1]);
+  const tf2::Transform j3 = make_revolute_transform(
+    0.0, 0.264, 0.0, -1.5708, -1.5708, 0.0, 0.0, 0.0, 1.0, q[2]);
+  const tf2::Transform j4 = make_revolute_transform(
+    0.018, 0.0, 0.0, -1.5708, 0.0, 3.1416, 0.0, 0.0, 1.0, q[3]);
+  const tf2::Transform j5 = make_revolute_transform(
+    0.018, -0.264, 0.0, -1.5708, 0.0, 3.1416, 0.0, 0.0, 1.0, q[4]);
+  const tf2::Transform j6 = make_revolute_transform(
+    0.0, 0.0, 0.0, 1.5708, -1.5708, 0.0, 0.0, 0.0, 1.0, q[5]);
+  const tf2::Transform j7 = make_revolute_transform(
+    0.0, 0.0, 0.0, 1.5708, -1.5708, 0.0, 0.0, 0.0, 1.0, q[6]);
+  const tf2::Transform t_zbxjzj = make_transform_xyz_rpy(
+    {0.0, 0.0, 0.0, 0.0, -1.5707, 0.0});
+  const tf2::Transform t_zbxj = make_transform_xyz_rpy(
+    {0.0954668377519188, -0.10096415255835, -0.0196116789523205,
+     1.04719586980897, -0.848058776819012, 0.0});
+  return t_zb * j1 * j2 * j3 * j4 * j5 * j6 * j7 * t_zbxjzj * t_zbxj;
+}
+
+inline tf2::Transform compute_x1l_qg_to_right_wrist_cam(const std::array<double, 7> & q)
+{
+  const tf2::Transform t_yb = make_transform_xyz_rpy(
+    {0.0, 0.0951003193947546, 0.0405000000000017, 0.0, 0.0, 0.0});
+  const tf2::Transform j1 = make_revolute_transform(
+    0.0, 0.0, 0.1586, 0.0, 0.0, 1.5708, 0.0, 0.0, 1.0, q[0]);
+  const tf2::Transform j2 = make_revolute_transform(
+    0.0, 0.0, 0.0, 1.5708, -1.5708, 0.0, 0.0, 0.0, 1.0, q[1]);
+  const tf2::Transform j3 = make_revolute_transform(
+    0.0, 0.264, 0.0, -1.5708, -1.5708, 0.0, 0.0, 0.0, 1.0, q[2]);
+  const tf2::Transform j4 = make_revolute_transform(
+    0.018, 0.0, 0.0, -1.5708, 0.0, 3.1416, 0.0, 0.0, 1.0, q[3]);
+  const tf2::Transform j5 = make_revolute_transform(
+    0.018, -0.264, 0.0, -1.5708, 0.0, 3.1416, 0.0, 0.0, 1.0, q[4]);
+  const tf2::Transform j6 = make_revolute_transform(
+    0.0, 0.0, 0.0, 1.5708, -1.5708, 0.0, 0.0, 0.0, 1.0, q[5]);
+  const tf2::Transform j7 = make_revolute_transform(
+    0.0, 0.0, 0.0, 1.5708, -1.5708, 0.0, 0.0, 0.0, 1.0, q[6]);
+  const tf2::Transform t_ybxjzj = make_transform_xyz_rpy(
+    {0.0, 0.0, 0.0, 0.0, -1.5708, 0.0});
+  const tf2::Transform t_ybxj = make_transform_xyz_rpy(
+    {0.0954694677105806, -0.10096405284965, 0.0196126020914061,
+     -2.09439342101183, -0.848065381166279, 3.14159265358979});
+  return t_yb * j1 * j2 * j3 * j4 * j5 * j6 * j7 * t_ybxjzj * t_ybxj;
+}
+
 }  // namespace
 
 class CameraCalibrationJsonBridge : public rclcpp::Node
@@ -111,10 +197,21 @@ public:
   CameraCalibrationJsonBridge()
   : Node("camera_calibration_json_bridge")
   {
+    robot_model_ = declare_parameter<std::string>("robot_model", "x1");
     input_topic_ = declare_parameter<std::string>(
       "input_topic", "/cameras/eye/param");
     camera_info_topic_ = declare_parameter<std::string>(
       "camera_info_topic", "/observation/cameras/head/camera_info");
+    left_wrist_camera_info_input_topic_ = declare_parameter<std::string>(
+      "left_wrist_camera_info_input_topic", "");
+    left_wrist_camera_info_topic_ = declare_parameter<std::string>(
+      "left_wrist_camera_info_topic", "/observation/cameras/left_wrist/camera_info");
+    right_wrist_camera_info_input_topic_ = declare_parameter<std::string>(
+      "right_wrist_camera_info_input_topic", "");
+    right_wrist_camera_info_topic_ = declare_parameter<std::string>(
+      "right_wrist_camera_info_topic", "/observation/cameras/right_wrist/camera_info");
+    wrist_color_width_ = declare_parameter<int>("wrist_color_width", 640);
+    wrist_color_height_ = declare_parameter<int>("wrist_color_height", 480);
     robot_extrinsics_topic_ = declare_parameter<std::string>(
       "robot_extrinsics_topic", "/observation/cameras/head/extrinsics");
     base_frame_ = declare_parameter<std::string>("base_frame", "base_link");
@@ -224,6 +321,21 @@ public:
     subscription_ = create_subscription<camera_msgs::msg::CameraParameters>(
       input_topic_, input_qos,
       std::bind(&CameraCalibrationJsonBridge::on_parameters, this, std::placeholders::_1));
+
+    if (!left_wrist_camera_info_input_topic_.empty() && !left_wrist_camera_info_topic_.empty()) {
+      left_wrist_camera_info_publisher_ =
+        create_publisher<sensor_msgs::msg::CameraInfo>(left_wrist_camera_info_topic_, latched_qos);
+      left_wrist_param_subscription_ = create_subscription<CameraParameters>(
+        left_wrist_camera_info_input_topic_, input_qos,
+        std::bind(&CameraCalibrationJsonBridge::on_left_wrist_parameters, this, std::placeholders::_1));
+    }
+    if (!right_wrist_camera_info_input_topic_.empty() && !right_wrist_camera_info_topic_.empty()) {
+      right_wrist_camera_info_publisher_ =
+        create_publisher<sensor_msgs::msg::CameraInfo>(right_wrist_camera_info_topic_, latched_qos);
+      right_wrist_param_subscription_ = create_subscription<CameraParameters>(
+        right_wrist_camera_info_input_topic_, input_qos,
+        std::bind(&CameraCalibrationJsonBridge::on_right_wrist_parameters, this, std::placeholders::_1));
+    }
 
     auto joint_qos = rclcpp::QoS(rclcpp::KeepLast(10)).reliable();
     joint_subscription_ = create_subscription<sensor_msgs::msg::JointState>(
@@ -383,13 +495,18 @@ private:
     static_tf_broadcaster_->sendTransform(transforms);
   }
 
-  sensor_msgs::msg::CameraInfo make_camera_info(const CameraParameters & parameters) const
+  static sensor_msgs::msg::CameraInfo make_camera_info_msg(
+    const CameraParameters & parameters,
+    const std::string & frame_id,
+    int width,
+    int height,
+    const builtin_interfaces::msg::Time & stamp)
   {
     sensor_msgs::msg::CameraInfo info;
-    info.header.stamp = now();
-    info.header.frame_id = rgb_optical_frame_;
-    info.width = static_cast<std::uint32_t>(color_width_);
-    info.height = static_cast<std::uint32_t>(color_height_);
+    info.header.stamp = stamp;
+    info.header.frame_id = frame_id;
+    info.width = static_cast<std::uint32_t>(width);
+    info.height = static_cast<std::uint32_t>(height);
     info.distortion_model = "plumb_bob";
     info.d.assign(
       parameters.rgb_distortion_coeffs.begin(),
@@ -407,6 +524,12 @@ private:
       0.0, static_cast<double>(parameters.rgb_fy), static_cast<double>(parameters.rgb_cy), 0.0,
       0.0, 0.0, 1.0, 0.0};
     return info;
+  }
+
+  sensor_msgs::msg::CameraInfo make_camera_info(const CameraParameters & parameters) const
+  {
+    return make_camera_info_msg(
+      parameters, rgb_optical_frame_, color_width_, color_height_, now());
   }
 
   static void append_json_string(std::ostringstream & output, const std::string & value)
@@ -649,6 +772,40 @@ private:
     }
   }
 
+  void on_left_wrist_parameters(const CameraParameters::ConstSharedPtr parameters)
+  {
+    const sensor_msgs::msg::CameraInfo info_msg = make_camera_info_msg(
+      *parameters, left_wrist_camera_frame_, wrist_color_width_, wrist_color_height_, now());
+    {
+      std::lock_guard<std::mutex> lock(payload_mutex_);
+      cached_left_wrist_camera_info_ = info_msg;
+      has_left_wrist_camera_info_ = true;
+    }
+    if (left_wrist_camera_info_publisher_) {
+      left_wrist_camera_info_publisher_->publish(info_msg);
+    }
+    RCLCPP_INFO(
+      get_logger(), "Received left wrist camera calibration (%ux%u -> %s)",
+      info_msg.width, info_msg.height, left_wrist_camera_info_topic_.c_str());
+  }
+
+  void on_right_wrist_parameters(const CameraParameters::ConstSharedPtr parameters)
+  {
+    const sensor_msgs::msg::CameraInfo info_msg = make_camera_info_msg(
+      *parameters, right_wrist_camera_frame_, wrist_color_width_, wrist_color_height_, now());
+    {
+      std::lock_guard<std::mutex> lock(payload_mutex_);
+      cached_right_wrist_camera_info_ = info_msg;
+      has_right_wrist_camera_info_ = true;
+    }
+    if (right_wrist_camera_info_publisher_) {
+      right_wrist_camera_info_publisher_->publish(info_msg);
+    }
+    RCLCPP_INFO(
+      get_logger(), "Received right wrist camera calibration (%ux%u -> %s)",
+      info_msg.width, info_msg.height, right_wrist_camera_info_topic_.c_str());
+  }
+
   void on_joint_states(const sensor_msgs::msg::JointState::ConstSharedPtr msg)
   {
     if (msg->name.empty() || msg->name.size() != msg->position.size()) {
@@ -663,16 +820,70 @@ private:
       positions[msg->name[i]] = msg->position[i];
     }
 
+    builtin_interfaces::msg::Time stamp = msg->header.stamp;
+    if (stamp.sec == 0 && stamp.nanosec == 0) {
+      stamp = now();
+    }
+
+    auto extract_arm = [&positions](const char * suffix, std::array<double, 7> & out) {
+      for (std::size_t idx = 0; idx < 7; ++idx) {
+        const std::string name = "Joint" + std::to_string(idx + 1) + suffix;
+        const auto it = positions.find(name);
+        if (it == positions.end()) {
+          return false;
+        }
+        out[idx] = it->second;
+      }
+      return true;
+    };
+
+    if (robot_model_ == "x1l") {
+      const auto it_jgj = positions.find("JGJ_Joint");
+      const auto it_qgj = positions.find("QGJ_Joint");
+      const auto it_ygj = positions.find("YGJ_Joint");
+      const auto it_qg = positions.find("QG_Joint");
+      if (it_jgj == positions.end() || it_qgj == positions.end() ||
+          it_ygj == positions.end() || it_qg == positions.end()) {
+        return;
+      }
+      const tf2::Transform t_base_to_qg = compute_x1l_base_to_qg(
+        it_jgj->second, it_qgj->second, it_ygj->second, it_qg->second);
+      double jb = 0.0;
+      double tb = 0.0;
+      if (const auto it_jb = positions.find("JB_Joint"); it_jb != positions.end()) {
+        jb = it_jb->second;
+      }
+      if (const auto it_tb = positions.find("TB_Joint"); it_tb != positions.end()) {
+        tb = it_tb->second;
+      }
+      head_extrinsics_publisher_->publish(
+        to_transform_stamped(
+          t_base_to_qg * compute_x1l_qg_to_head(jb, tb),
+          stamp, base_frame_, head_camera_frame_));
+      if (publish_wrist_extrinsics_) {
+        std::array<double, 7> q_left{};
+        if (left_wrist_extrinsics_publisher_ && extract_arm("_L", q_left)) {
+          left_wrist_extrinsics_publisher_->publish(
+            to_transform_stamped(
+              t_base_to_qg * compute_x1l_qg_to_left_wrist_cam(q_left),
+              stamp, base_frame_, left_wrist_camera_frame_));
+        }
+        std::array<double, 7> q_right{};
+        if (right_wrist_extrinsics_publisher_ && extract_arm("_R", q_right)) {
+          right_wrist_extrinsics_publisher_->publish(
+            to_transform_stamped(
+              t_base_to_qg * compute_x1l_qg_to_right_wrist_cam(q_right),
+              stamp, base_frame_, right_wrist_camera_frame_));
+        }
+      }
+      return;
+    }
+
     const auto it_l1 = positions.find("leg_1");
     const auto it_l2 = positions.find("leg_2");
     const auto it_zhi = positions.find("zhi");
     if (it_l1 == positions.end() || it_l2 == positions.end() || it_zhi == positions.end()) {
       return;
-    }
-
-    builtin_interfaces::msg::Time stamp = msg->header.stamp;
-    if (stamp.sec == 0 && stamp.nanosec == 0) {
-      stamp = now();
     }
 
     const tf2::Transform t_base_to_zhi =
@@ -703,18 +914,6 @@ private:
         t_base_to_zhi * t_zhi_to_head, stamp, base_frame_, head_camera_frame_));
 
     if (publish_wrist_extrinsics_) {
-      auto extract_arm = [&positions](const char * suffix, std::array<double, 7> & out) {
-        for (std::size_t idx = 0; idx < 7; ++idx) {
-          const std::string name = "Joint" + std::to_string(idx + 1) + suffix;
-          const auto it = positions.find(name);
-          if (it == positions.end()) {
-            return false;
-          }
-          out[idx] = it->second;
-        }
-        return true;
-      };
-
       std::array<double, 7> q_left{};
       if (left_wrist_extrinsics_publisher_ && extract_arm("_L", q_left)) {
         const tf2::Transform t_base_to_left_cam =
@@ -764,7 +963,11 @@ private:
   void publish_cached()
   {
     sensor_msgs::msg::CameraInfo info_msg;
+    sensor_msgs::msg::CameraInfo left_info_msg;
+    sensor_msgs::msg::CameraInfo right_info_msg;
     bool has_info = false;
+    bool has_left_info = false;
+    bool has_right_info = false;
     std::string payload;
     {
       std::lock_guard<std::mutex> lock(payload_mutex_);
@@ -772,11 +975,28 @@ private:
         info_msg = cached_camera_info_;
         has_info = true;
       }
+      if (has_left_wrist_camera_info_) {
+        left_info_msg = cached_left_wrist_camera_info_;
+        has_left_info = true;
+      }
+      if (has_right_wrist_camera_info_) {
+        right_info_msg = cached_right_wrist_camera_info_;
+        has_right_info = true;
+      }
       payload = cached_payload_;
     }
+    const auto stamp = now();
     if (has_info) {
-      info_msg.header.stamp = now();
+      info_msg.header.stamp = stamp;
       camera_info_publisher_->publish(info_msg);
+    }
+    if (has_left_info && left_wrist_camera_info_publisher_) {
+      left_info_msg.header.stamp = stamp;
+      left_wrist_camera_info_publisher_->publish(left_info_msg);
+    }
+    if (has_right_info && right_wrist_camera_info_publisher_) {
+      right_info_msg.header.stamp = stamp;
+      right_wrist_camera_info_publisher_->publish(right_info_msg);
     }
     if (publish_legacy_json_) {
       if (!payload.empty()) {
@@ -786,8 +1006,15 @@ private:
     }
   }
 
+  std::string robot_model_{"x1"};
   std::string input_topic_;
   std::string camera_info_topic_;
+  std::string left_wrist_camera_info_input_topic_;
+  std::string left_wrist_camera_info_topic_;
+  std::string right_wrist_camera_info_input_topic_;
+  std::string right_wrist_camera_info_topic_;
+  int wrist_color_width_{640};
+  int wrist_color_height_{480};
   std::string output_topic_;
   std::string legacy_extrinsics_topic_;
   std::string schema_;
@@ -823,12 +1050,20 @@ private:
   int depth_height_;
   std::mutex payload_mutex_;
   sensor_msgs::msg::CameraInfo cached_camera_info_;
+  sensor_msgs::msg::CameraInfo cached_left_wrist_camera_info_;
+  sensor_msgs::msg::CameraInfo cached_right_wrist_camera_info_;
   bool has_camera_info_{false};
+  bool has_left_wrist_camera_info_{false};
+  bool has_right_wrist_camera_info_{false};
   std::string cached_payload_;
   std::string robot_extrinsics_payload_;
   rclcpp::Subscription<CameraParameters>::SharedPtr subscription_;
+  rclcpp::Subscription<CameraParameters>::SharedPtr left_wrist_param_subscription_;
+  rclcpp::Subscription<CameraParameters>::SharedPtr right_wrist_param_subscription_;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joint_subscription_;
   rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr camera_info_publisher_;
+  rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr left_wrist_camera_info_publisher_;
+  rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr right_wrist_camera_info_publisher_;
   rclcpp::Publisher<geometry_msgs::msg::TransformStamped>::SharedPtr head_extrinsics_publisher_;
   rclcpp::Publisher<geometry_msgs::msg::TransformStamped>::SharedPtr left_wrist_extrinsics_publisher_;
   rclcpp::Publisher<geometry_msgs::msg::TransformStamped>::SharedPtr right_wrist_extrinsics_publisher_;
