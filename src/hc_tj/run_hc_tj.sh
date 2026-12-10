@@ -49,9 +49,10 @@ for arg in "$@"; do
   esac
 done
 
-if [[ ! -f "${MARVIN_SDK}/contrlSDK/libMarvinSDK.so" ]]; then
-  echo "[hc_tj] Marvin SDK 未编译，正在构建..."
-  (cd "${MARVIN_SDK}/contrlSDK" && make)
+MARVIN_CONTRL_SUBDIR="${MARVIN_CONTRL_SDK_SUBDIR:-contrlSDK100343}"
+if [[ ! -f "${MARVIN_SDK}/${MARVIN_CONTRL_SUBDIR}/libMarvinSDK.so" ]]; then
+  echo "[hc_tj] Marvin SDK (${MARVIN_CONTRL_SUBDIR}) 未编译，正在构建..."
+  (cd "${MARVIN_SDK}/${MARVIN_CONTRL_SUBDIR}" && make)
 fi
 
 if [[ ! -f "${TELEOP_WS}/install/setup.bash" ]]; then

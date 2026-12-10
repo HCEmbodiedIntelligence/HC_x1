@@ -5,31 +5,36 @@ PROJECT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   echo "用法: $0 [设备:=false] [设备_control:=false] [--no-*] [launch 参数]"
   echo "控制开关: arms_control、left_arm_control、right_arm_control、waist_control、chassis_control"
-  echo "设备开关: arms、waist、chassis、hands、camera、head_camera、d405"
-  echo "只负责 X1 硬件和 /action、/observation、/control、/status 标准接口；不启动 HC Teleop 中间件或逆解。"
+  echo "设备开关: arms、waist、chassis、hands、camera、head_camera、wrist_cameras、gpio_estop"
+  echo "只负责 X1L 硬件和 /action、/observation、/control、/status 标准接口；不启动 HC Teleop 中间件或逆解。"
   exit 0
 fi
+
 LOG_DIR="${HC_X1_LOG_DIR:-${PROJECT_ROOT}/runtime/session_$(date +'%Y%m%d_%H%M%S')}"
 PIDS=()
 _CLEANED=0
 exec 9>/tmp/hc_x1_hardware.lock
 if ! flock -n 9; then
-  echo "[HC_X1 ERR] 已有一个 HC_X1 启动器在运行。" >&2
+  echo "[HC_X1L ERR] 已有一个 HC_X1 硬件启动器在运行。" >&2
   exit 2
 fi
 
-log() { echo -e "\033[1;34m[HC_X1]\033[0m $*"; }
-err() { echo -e "\033[1;31m[HC_X1 ERR]\033[0m $*" >&2; }
+log() { echo -e "\033[1;34m[HC_X1L]\033[0m $*"; }
+err() { echo -e "\033[1;31m[HC_X1L ERR]\033[0m $*" >&2; }
 
 cleanup() {
   if [[ "${_CLEANED}" -eq 1 ]]; then return; fi
   _CLEANED=1
-  log "正在停止 X1 硬件驱动与标准接口节点..."
+  log "正在停止 X1L 硬件驱动与标准接口节点..."
   local pid
   for pid in "${PIDS[@]}"; do
     kill -TERM "-${pid}" 2>/dev/null || kill -TERM "${pid}" 2>/dev/null || true
   done
-  for pid in "${PIDS[@]}"; do wait "${pid}" 2>/dev/null || true; done
+  sleep 1
+  for pid in "${PIDS[@]}"; do
+    kill -KILL "-${pid}" 2>/dev/null || kill -KILL "${pid}" 2>/dev/null || true
+    wait "${pid}" 2>/dev/null || true
+  done
 }
 trap cleanup EXIT
 trap 'exit 0' INT TERM
@@ -38,124 +43,236 @@ if [[ ! -f "${PROJECT_ROOT}/install/setup.bash" ]]; then
   err "尚未构建，请先执行 ${PROJECT_ROOT}/build.sh"
   exit 2
 fi
-DRIVER_ARGS=("$@")
-if pgrep -f "hc_tj_marvin_bridge_node|run_hc_tj_all.sh" >/dev/null 2>&1; then
-  err "检测到旧 X1/HC-TJ 硬件驱动仍在运行；请先正常停止旧启动器，避免重复控制真机。"
+if pgrep -f "hc_tj_marvin_bridge_node|run_x1l_all.sh|run_hc_tj_all.sh" >/dev/null 2>&1; then
+  err "检测到旧 X1/X1L 硬件驱动仍在运行；请先停止旧进程，避免重复控制真机。"
   exit 2
 fi
 
-mkdir -p "${LOG_DIR}"
-export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-13}"
+ENABLE_ARMS=true
+ARMS_CONTROL=true
+LEFT_ARM_CONTROL=true
+RIGHT_ARM_CONTROL=true
+ENABLE_WAIST=true
+WAIST_CONTROL=true
+ENABLE_CHASSIS=true
+CHASSIS_CONTROL=true
+ENABLE_CAMERA=true
+ENABLE_HEAD_CAMERA=true
+ENABLE_WRIST_CAMERAS=true
+ENABLE_GPIO_ESTOP=false
+EXTRA_UPPER_ARGS=()
+
+_parse_bool() {
+  case "${1,,}" in
+    true|1|yes|on) echo "true" ;;
+    false|0|no|off) echo "false" ;;
+    *) return 1 ;;
+  esac
+}
+
+for arg in "$@"; do
+  case "${arg,,}" in
+    --no-arms) ENABLE_ARMS=false ;;
+    arms:=*) ENABLE_ARMS="$(_parse_bool "${arg#*=}")" || { err "无效参数: ${arg}"; exit 2; } ;;
+    arms_control:=*) ARMS_CONTROL="$(_parse_bool "${arg#*=}")" || { err "无效参数: ${arg}"; exit 2; } ;;
+    left_arm_control:=*) LEFT_ARM_CONTROL="$(_parse_bool "${arg#*=}")" || { err "无效参数: ${arg}"; exit 2; } ;;
+    right_arm_control:=*) RIGHT_ARM_CONTROL="$(_parse_bool "${arg#*=}")" || { err "无效参数: ${arg}"; exit 2; } ;;
+    --no-waist) ENABLE_WAIST=false ;;
+    waist:=*) ENABLE_WAIST="$(_parse_bool "${arg#*=}")" || { err "无效参数: ${arg}"; exit 2; } ;;
+    waist_control:=*) WAIST_CONTROL="$(_parse_bool "${arg#*=}")" || { err "无效参数: ${arg}"; exit 2; } ;;
+    --no-chassis) ENABLE_CHASSIS=false ;;
+    chassis:=*) ENABLE_CHASSIS="$(_parse_bool "${arg#*=}")" || { err "无效参数: ${arg}"; exit 2; } ;;
+    chassis_control:=*) CHASSIS_CONTROL="$(_parse_bool "${arg#*=}")" || { err "无效参数: ${arg}"; exit 2; } ;;
+    --no-camera) ENABLE_CAMERA=false ;;
+    camera:=*) ENABLE_CAMERA="$(_parse_bool "${arg#*=}")" || { err "无效参数: ${arg}"; exit 2; } ;;
+    --no-head-camera|--no-head_camera) ENABLE_HEAD_CAMERA=false ;;
+    head_camera:=*) ENABLE_HEAD_CAMERA="$(_parse_bool "${arg#*=}")" || { err "无效参数: ${arg}"; exit 2; } ;;
+    --no-wrist-cameras|--no-wrist_cameras) ENABLE_WRIST_CAMERAS=false ;;
+    wrist_cameras:=*) ENABLE_WRIST_CAMERAS="$(_parse_bool "${arg#*=}")" || { err "无效参数: ${arg}"; exit 2; } ;;
+    --no-hands|hands:=*)
+      # Accepted for X1 CLI parity; X1L hands are handled separately when enabled.
+      ;;
+    --no-d405|d405:=*)
+      # Accepted for X1 CLI parity.
+      ;;
+    --no-gpio-estop) ENABLE_GPIO_ESTOP=false ;;
+    gpio_estop:=*) ENABLE_GPIO_ESTOP="$(_parse_bool "${arg#*=}")" || { err "无效参数: ${arg}"; exit 2; } ;;
+    *) EXTRA_UPPER_ARGS+=("$arg") ;;
+  esac
+done
+
+mkdir -p "${LOG_DIR}/drivers"
+export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}"
 export ROS_LOCALHOST_ONLY="${ROS_LOCALHOST_ONLY:-0}"
+export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}"
+
 DEFAULT_SHM_PROFILE="${HOME}/shm_profile.xml"
-if [[ -z "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" || "${FASTRTPS_DEFAULT_PROFILES_FILE}" == "${DEFAULT_SHM_PROFILE}" ]]; then
-  if [[ -f "${PROJECT_ROOT}/scripts/robot_dds_profile.py" ]]; then
-    if ROBOT_DDS_ENV="$(/usr/bin/python3 "${PROJECT_ROOT}/scripts/robot_dds_profile.py" ensure --output "${DEFAULT_SHM_PROFILE}" --shell 2>&1)"; then
-      eval "${ROBOT_DDS_ENV}"
-      log "FastDDS=${HC_ROBOT_DDS_PROFILE} (wired=${HC_ROBOT_WIRED_IP}/${HC_ROBOT_WIRED_IFACE}, internal=${HC_ROBOT_INTERNAL_IP})"
-    else
-      log "警告: 动态刷新 ${DEFAULT_SHM_PROFILE} 失败，保留现有配置: ${ROBOT_DDS_ENV}"
-    fi
-  fi
-  if [[ -f "${DEFAULT_SHM_PROFILE}" ]]; then
-    export FASTRTPS_DEFAULT_PROFILES_FILE="${DEFAULT_SHM_PROFILE}"
-  fi
+if [[ -z "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" && -f "${DEFAULT_SHM_PROFILE}" ]]; then
+  export FASTRTPS_DEFAULT_PROFILES_FILE="${DEFAULT_SHM_PROFILE}"
 fi
-if [[ -z "${HC_X1_HEAD_CAMERA_DDS_PROFILE:-}" && -n "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" && -f "${FASTRTPS_DEFAULT_PROFILES_FILE}" ]]; then
-  export HC_X1_HEAD_CAMERA_DDS_PROFILE="${FASTRTPS_DEFAULT_PROFILES_FILE}"
+if [[ -z "${FASTDDS_DEFAULT_PROFILES_FILE:-}" && -f "${DEFAULT_SHM_PROFILE}" ]]; then
+  export FASTDDS_DEFAULT_PROFILES_FILE="${DEFAULT_SHM_PROFILE}"
 fi
+
 export PYTHONUNBUFFERED=1
 export PYTHONPATH="${PROJECT_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
 export MARVIN_SDK_PATH="${MARVIN_SDK_PATH:-${PROJECT_ROOT}/vendor/marvin}"
-export OMNIHAND_SDK_ROOT="${OMNIHAND_SDK_ROOT:-${PROJECT_ROOT}/vendor/omnihand}"
-export ANGSTRONG_SDK_LIBRARY="${ANGSTRONG_SDK_LIBRARY:-${PROJECT_ROOT}/vendor/angstrong}"
-export BERXEL_SDK_LIBRARY="${BERXEL_SDK_LIBRARY:-${PROJECT_ROOT}/vendor/berxel}"
-export HC_X1_CAMERA_CONFIG_DIR="${HC_X1_CAMERA_CONFIG_DIR:-${PROJECT_ROOT}/config/camera}"
+export MARVIN_CONTRL_SDK_SUBDIR="${MARVIN_CONTRL_SDK_SUBDIR:-contrlSDK100343}"
+export HC_X1L_CAMERA_DOMAIN_ID="${HC_X1L_CAMERA_DOMAIN_ID:-21}"
+export HC_X1L_CYCLONEDDS_URI="${HC_X1L_CYCLONEDDS_URI:-file:///home/niic/cyclonedds/cyclonedds.xml}"
 
 set +u
 source /opt/ros/humble/setup.bash
 source "${PROJECT_ROOT}/install/setup.bash"
 set -u
 
-if [[ " ${DRIVER_ARGS[*]} " != *" --no-d405 "* ]] && \
-   [[ " ${DRIVER_ARGS[*]} " != *" --no-camera "* ]] && \
-   ! lsusb 2>/dev/null | grep -qiE "RealSense|Intel Corp"; then
-  log "未检测到 Intel RealSense D405，自动添加 --no-d405"
-  DRIVER_ARGS+=(--no-d405)
-fi
-# --no-d405 only disables the external D405 pair.  The head camera must still
-# publish both the standard color and depth interfaces.  A diagnostic
-# color-only run remains available by explicitly setting
-# HC_X1_HEAD_VIDEO_ONLY=1 before starting this script.
-if [[ " ${DRIVER_ARGS[*],,} " != *" --no-hands "* ]] &&
-   [[ " ${DRIVER_ARGS[*],,} " != *" hands:=false "* ]] &&
-   [[ " ${DRIVER_ARGS[*],,} " != *" hands:=0 "* ]] &&
-   [[ " ${DRIVER_ARGS[*],,} " != *" hands:=no "* ]] &&
-   [[ " ${DRIVER_ARGS[*],,} " != *" hands:=off "* ]]; then
-  log "在前台完成 OmniHand UART 权限与 pinmux 检查..."
-  bash "${PROJECT_ROOT}/src/omnihand_o10_rs485_bridge/run_omnihand_rs485.sh" \
-    --prepare-only
-  export RS485_HAND_SKIP_UART_CONFIG=true
-fi
+HARDWARE_CFG="${PROJECT_ROOT}/install/hc_tj_marvin_bridge_cpp/share/hc_tj_marvin_bridge_cpp/config/hardware_x1l.yaml"
+CAMERA_CFG="${PROJECT_ROOT}/install/hc_tj_camera_bridge/share/hc_tj_camera_bridge/config/cameras_x1l.yaml"
 
-log "ROS_DOMAIN_ID=${ROS_DOMAIN_ID}"
+NORMALIZED_ARGS=(
+  "arms:=${ENABLE_ARMS}"
+  "arms_control:=${ARMS_CONTROL}"
+  "left_arm_control:=${LEFT_ARM_CONTROL}"
+  "right_arm_control:=${RIGHT_ARM_CONTROL}"
+  "waist:=${ENABLE_WAIST}"
+  "waist_control:=${WAIST_CONTROL}"
+  "${EXTRA_UPPER_ARGS[@]}"
+)
+
+log "ROS_DOMAIN_ID=${ROS_DOMAIN_ID}, RMW=${RMW_IMPLEMENTATION}, MARVIN_SDK=${MARVIN_CONTRL_SDK_SUBDIR}"
 log "日志目录: ${LOG_DIR}"
-# Reset the upper-body log before spawning so a reused HC_X1_LOG_DIR cannot
-# satisfy readiness or report an error from an earlier launch.
-mkdir -p "${LOG_DIR}/drivers"
+
 : >"${LOG_DIR}/drivers/upper_body.log"
-log "启动 X1 私有硬件驱动..."
-HC_TJ_LOG_DIR="${LOG_DIR}/drivers" setsid bash \
-  "${PROJECT_ROOT}/src/hc_tj/run_hc_tj_all.sh" "${DRIVER_ARGS[@]}" \
-  >"${LOG_DIR}/hardware.log" 2>&1 &
+log "启动 X1L 上半身驱动 (Marvin 双臂 + JointDriver 4-DOF 腰部)..."
+setsid bash "${PROJECT_ROOT}/src/hc_tj/run_hc_tj.sh" \
+  "hardware_config:=${HARDWARE_CFG}" \
+  "${NORMALIZED_ARGS[@]}" \
+  >"${LOG_DIR}/drivers/upper_body.log" 2>&1 &
 PIDS+=("$!")
 
-log "启动 X1 低延迟控制话题适配..."
-setsid /usr/bin/python3 -u "${PROJECT_ROOT}/hc_x1/control_adapter.py" \
-  >"${LOG_DIR}/control_adapter.log" 2>&1 &
-PIDS+=("$!")
-
-if [[ -n "${HC_CUSTOM_CAMERA_INPUT:-}" ]]; then
-  log "启动 X1 自定义相机话题适配..."
-  setsid /usr/bin/python3 -u "${PROJECT_ROOT}/hc_x1/camera_adapter.py" \
-    >"${LOG_DIR}/camera_adapter.log" 2>&1 &
+if [[ "${ENABLE_CHASSIS}" == true ]]; then
+  log "启动 X1L 底盘桥接 (control:=${CHASSIS_CONTROL})..."
+  setsid bash "${PROJECT_ROOT}/src/hc_tj/run_chassis_bridge.sh" \
+    "control:=${CHASSIS_CONTROL}" \
+    >"${LOG_DIR}/drivers/chassis.log" 2>&1 &
   PIDS+=("$!")
-else
-  # 头部与D405相机已由 C++ 压缩节点直通发布至 /observation/*（不再需要 hc_x1/camera_adapter.py 二次中转）
-  :
 fi
 
-log "启动 X1 100 Hz 关节命令平滑节点..."
-# CPU 1 is owned by the EtherCAT real-time task. Keep the Python smoother on
-# the other isolated core so camera/dashboard load cannot delay its 100 Hz
-# command callback long enough to trigger a false input timeout.
-SMOOTHER_CPU="${HC_X1_SMOOTHER_CPU:-3}"
+log "启动 X1L 100 Hz 关节命令平滑节点..."
+SMOOTHER_CPU="${HC_X1_SMOOTHER_CPU:-}"
 SMOOTHER_COMMAND=(/usr/bin/python3 -u
   "${PROJECT_ROOT}/hc_x1/joint_command_smoother.py"
-  --config "${PROJECT_ROOT}/config/x1_hardware.yaml")
-for arg in "${DRIVER_ARGS[@]}"; do
+  --config "${PROJECT_ROOT}/config/x1l_hardware.yaml")
+for arg in "${NORMALIZED_ARGS[@]}"; do
   SMOOTHER_COMMAND+=("--launch-arg=${arg}")
 done
-if [[ "${SMOOTHER_CPU}" != off && -n "${SMOOTHER_CPU}" ]]; then
+if [[ -n "${SMOOTHER_CPU}" && "${SMOOTHER_CPU}" != "off" ]]; then
   SMOOTHER_COMMAND=(taskset -c "${SMOOTHER_CPU}" "${SMOOTHER_COMMAND[@]}")
 fi
 setsid "${SMOOTHER_COMMAND[@]}" >"${LOG_DIR}/joint_smoother.log" 2>&1 &
 PIDS+=("$!")
 
-CHECK_ARGS=(--log "${LOG_DIR}/drivers/upper_body.log"
+if [[ "${ENABLE_CAMERA}" == true ]]; then
+  if command -v systemctl >/dev/null 2>&1 && ! systemctl is-active --quiet watchdog-camera-driver.service; then
+    log "警告: watchdog-camera-driver.service 未运行，Domain ${HC_X1L_CAMERA_DOMAIN_ID} 相机图像可能缺失"
+  fi
+  if pgrep -f "image_jpeg_compressor|camera_domain_relay.py|camera_calibration_json_bridge" >/dev/null 2>&1; then
+    log "清理旧相机桥接进程..."
+    pkill -f "image_jpeg_compressor" 2>/dev/null || true
+    pkill -f "camera_domain_relay.py" 2>/dev/null || true
+    pkill -f "camera_calibration_json_bridge" 2>/dev/null || true
+    sleep 1
+  fi
+
+  CAM_NODES=()
+  [[ "${ENABLE_HEAD_CAMERA}" == true ]] && CAM_NODES+=(camera_bridge_head)
+  [[ "${ENABLE_WRIST_CAMERAS}" == true ]] && CAM_NODES+=(camera_bridge_left_wrist camera_bridge_right_wrist)
+
+  for node in "${CAM_NODES[@]}"; do
+    log "启动 X1L 相机压缩节点 ${node} (Domain ${HC_X1L_CAMERA_DOMAIN_ID})..."
+    setsid bash -c '
+      set +u
+      source /opt/ros/humble/setup.bash
+      source "$1/install/setup.bash"
+      set -u
+      export ROS_DOMAIN_ID="$2"
+      export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+      if [[ -f "${3#file://}" ]]; then
+        export CYCLONEDDS_URI="$3"
+      fi
+      unset FASTRTPS_DEFAULT_PROFILES_FILE FASTDDS_DEFAULT_PROFILES_FILE
+      exec "$1/install/hc_tj_camera_bridge/lib/hc_tj_camera_bridge/image_jpeg_compressor" \
+        --ros-args -r "__node:=$4" --params-file "$5"
+    ' _ "${PROJECT_ROOT}" "${HC_X1L_CAMERA_DOMAIN_ID}" "${HC_X1L_CYCLONEDDS_URI}" "${node}" "${CAMERA_CFG}" \
+      >"${LOG_DIR}/${node}.log" 2>&1 &
+    PIDS+=("$!")
+  done
+
+  log "启动 X1L 跨域相机转发 (Domain ${HC_X1L_CAMERA_DOMAIN_ID} -> Domain ${ROS_DOMAIN_ID})..."
+  setsid bash -c '
+    (
+      set +u
+      source /opt/ros/humble/setup.bash
+      [[ -f /home/niic/Projects/ROS2_WS/install/setup.bash ]] && source /home/niic/Projects/ROS2_WS/install/setup.bash
+      source "$1/install/setup.bash"
+      set -u
+      export ROS_DOMAIN_ID="$2"
+      export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+      if [[ -f "${3#file://}" ]]; then
+        export CYCLONEDDS_URI="$3"
+      fi
+      unset FASTRTPS_DEFAULT_PROFILES_FILE FASTDDS_DEFAULT_PROFILES_FILE
+      exec python3 "$1/hc_x1/camera_domain_relay.py" --mode read
+    ) | (
+      set +u
+      source /opt/ros/humble/setup.bash
+      [[ -f /home/niic/Projects/ROS2_WS/install/setup.bash ]] && source /home/niic/Projects/ROS2_WS/install/setup.bash
+      source "$1/install/setup.bash"
+      set -u
+      export ROS_DOMAIN_ID="$4"
+      export RMW_IMPLEMENTATION="$5"
+      if [[ -n "$6" && -f "$6" ]]; then
+        export FASTRTPS_DEFAULT_PROFILES_FILE="$6"
+        export FASTDDS_DEFAULT_PROFILES_FILE="$6"
+      fi
+      exec python3 "$1/hc_x1/camera_domain_relay.py" --mode write
+    )
+  ' _ "${PROJECT_ROOT}" "${HC_X1L_CAMERA_DOMAIN_ID}" "${HC_X1L_CYCLONEDDS_URI}" \
+      "${ROS_DOMAIN_ID}" "${RMW_IMPLEMENTATION}" "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" \
+    >"${LOG_DIR}/camera_domain_relay.log" 2>&1 &
+  PIDS+=("$!")
+
+  log "启动 X1L 相机内外参桥接 (Domain ${ROS_DOMAIN_ID})..."
+  setsid "${PROJECT_ROOT}/install/hc_tj_camera_bridge/lib/hc_tj_camera_bridge/camera_calibration_json_bridge" \
+    --ros-args -r __node:=camera_bridge_head_calibration --params-file "${CAMERA_CFG}" \
+    >"${LOG_DIR}/camera_calibration.log" 2>&1 &
+  PIDS+=("$!")
+fi
+
+GPIO_ESTOP_PATH="${HC_GPIO_ESTOP_PATH:-/sys/class/gpio/gpio309/value}"
+if [[ "${ENABLE_GPIO_ESTOP}" == true && -r "${GPIO_ESTOP_PATH}" ]]; then
+  log "启动 X1L 物理急停桥接 (${GPIO_ESTOP_PATH})..."
+  setsid bash -c 'set +u; source /opt/ros/humble/setup.bash; set -u; exec /usr/bin/python3 -u "$1" --gpio-path "$2" --trigger-value "$3"' \
+    _ "${PROJECT_ROOT}/hc_x1/gpio_estop_bridge.py" "${GPIO_ESTOP_PATH}" "${HC_GPIO_ESTOP_TRIGGER:-1}" \
+    >"${LOG_DIR}/gpio_estop.log" 2>&1 &
+  PIDS+=("$!")
+fi
+
+CHECK_ARGS=(--hardware-config "${HARDWARE_CFG}"
+  --log "${LOG_DIR}/drivers/upper_body.log"
   --timeout "${HC_X1_STARTUP_TIMEOUT_SEC:-60}")
 for pid in "${PIDS[@]}"; do CHECK_ARGS+=(--pid "${pid}"); done
-for arg in "${DRIVER_ARGS[@]}"; do CHECK_ARGS+=(--launch-arg="${arg}"); done
-log "等待硬件初始化与标准关节接口就绪（最多 ${HC_X1_STARTUP_TIMEOUT_SEC:-60} 秒）..."
+for arg in "${NORMALIZED_ARGS[@]}"; do CHECK_ARGS+=(--launch-arg="${arg}"); done
+log "等待 X1L 硬件初始化与标准关节接口就绪（最多 ${HC_X1_STARTUP_TIMEOUT_SEC:-60} 秒）..."
 if /usr/bin/python3 -u "${PROJECT_ROOT}/hc_x1/startup_check.py" "${CHECK_ARGS[@]}"; then
   :
 else
   status=$?
-  err "HC_X1 启动失败；请先排除上方故障。正在清理本次启动的进程。"
+  err "HC_X1L 启动失败；请先排除上方故障。正在清理本次启动的进程。"
   exit "${status}"
 fi
 
-log "HC_X1 已启动；标准接口为 /action/*、/observation/*、/control/*、/status/*。按 Ctrl+C 只停止 X1 硬件侧。"
+log "HC_X1L 已启动；标准接口为 /action/*、/observation/*、/control/*、/status/*。按 Ctrl+C 只停止 X1L 硬件侧。"
 set +e
 wait -n "${PIDS[@]}"
 status=$?

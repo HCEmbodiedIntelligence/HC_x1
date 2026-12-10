@@ -26,6 +26,14 @@ def inspect_log(text):
     return errors, completed
 
 
+def _waist_joints(config):
+    waist = config.get('waist', {})
+    joints = list(waist.get('joints', []) or [])
+    for channel in waist.get('channels', []) or []:
+        joints.extend(channel.get('joints', []) or [])
+    return joints
+
+
 def expected_joints(config, launch_args):
     enabled = {'arms': True, 'waist': True}
     for arg in launch_args:
@@ -42,7 +50,7 @@ def expected_joints(config, launch_args):
                 raise ValueError(f'{side}.arm_joints must contain seven joints')
             joints.extend(names)
     if enabled['waist'] and config.get('waist', {}).get('enabled', True):
-        joints.extend(config.get('waist', {}).get('joints', []))
+        joints.extend(_waist_joints(config))
     if len(set(joints)) != len(joints):
         raise ValueError('configured joint names are not unique')
     return set(joints)
@@ -68,7 +76,7 @@ def controls_motion(config, launch_args):
                     (enabled['left_arm_control'] or enabled['right_arm_control']))
     waist_control = (enabled['waist'] and enabled['waist_control'] and
                      config.get('waist', {}).get('enabled', True) and
-                     bool(config.get('waist', {}).get('joints', [])))
+                     bool(_waist_joints(config)))
     return arms_control or waist_control
 
 
@@ -154,6 +162,7 @@ def main(argv=None):
     parser.add_argument('--log', type=Path, required=True)
     parser.add_argument('--pid', type=int, action='append', default=[])
     parser.add_argument('--timeout', type=float, default=60.)
+    parser.add_argument('--hardware-config', type=Path, default=None)
     parser.add_argument('--launch-arg', action='append', default=[])
     args = parser.parse_args(argv)
     if not math.isfinite(args.timeout) or not 0 < args.timeout <= 600:
@@ -171,7 +180,7 @@ def main(argv=None):
     from sensor_msgs.msg import JointState
     from std_msgs.msg import Bool
     from rclpy.qos import QoSProfile, ReliabilityPolicy
-    config_path = Path(get_package_share_directory('hc_tj_marvin_bridge_cpp')) / 'config/hardware.yaml'
+    config_path = args.hardware_config or (Path(get_package_share_directory('hc_tj_marvin_bridge_cpp')) / 'config/hardware_x1l.yaml')
     config = yaml.safe_load(config_path.read_text())
     readiness = Readiness(expected_joints(config, args.launch_arg))
     require_home = bool(config.get('auto_home_on_start', True) and
