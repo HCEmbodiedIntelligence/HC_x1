@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Cross-domain camera JPEG & CameraParameters relay (domain 21 CycloneDDS -> domain 0 FastDDS)."""
+"""Cross-domain camera RGB/Depth JPEG/PNG & CameraParameters relay (domain 21 CycloneDDS -> domain 0 FastDDS)."""
 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import os
 import struct
 import sys
@@ -14,7 +15,6 @@ import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
-from rclpy.serialization import deserialize_message, serialize_message
 from sensor_msgs.msg import CompressedImage
 from camera_msgs.msg import CameraParameters
 
@@ -25,9 +25,34 @@ TOPICS = [
     (3, "/cameras/eye/param", CameraParameters, "reliable", 0.5),
     (4, "/cameras/Aleft/param", CameraParameters, "reliable", 0.5),
     (5, "/cameras/Aright/param", CameraParameters, "reliable", 0.5),
+    (6, "/observation/cameras/head/depth/compressed", CompressedImage, "best_effort", 0.0),
+    (7, "/observation/cameras/left_wrist/depth/compressed", CompressedImage, "best_effort", 0.0),
+    (8, "/observation/cameras/right_wrist/depth/compressed", CompressedImage, "best_effort", 0.0),
 ]
 
 HDR_STRUCT = struct.Struct("<II")
+F_SETPIPE_SZ = 1031
+
+
+def _try_enlarge_pipe(fd: int) -> None:
+    for size in (4 * 1024 * 1024, 1 * 1024 * 1024):
+        try:
+            fcntl.fcntl(fd, F_SETPIPE_SZ, size)
+            return
+        except OSError:
+            continue
+
+
+def _read_exact(stream, size: int) -> bytes | None:
+    chunks = []
+    remaining = size
+    while remaining > 0:
+        chunk = stream.read(remaining)
+        if not chunk:
+            return None
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
 
 
 class CameraRelayReader(Node):
@@ -38,7 +63,6 @@ class CameraRelayReader(Node):
         self.last_emit: dict[int, float] = {}
         self.counts: dict[int, int] = {t[0]: 0 for t in TOPICS}
         self._subs = []
-
         for tid, topic, msg_cls, rel, min_period in TOPICS:
             qos = QoSProfile(
                 reliability=(
@@ -57,20 +81,25 @@ class CameraRelayReader(Node):
             sub = self.create_subscription(
                 msg_cls,
                 topic,
-                lambda msg, _tid=tid, _mp=min_period: self._on_msg(_tid, _mp, msg),
+                lambda raw, _tid=tid, _mp=min_period: self._on_raw_msg(_tid, _mp, raw),
                 qos,
+                raw=True,
             )
             self._subs.append(sub)
-        print("[cam-relay-reader] subscribed to 6 topics on domain", os.environ.get("ROS_DOMAIN_ID"), file=sys.stderr, flush=True)
+        print(
+            f"[cam-relay-reader] subscribed to {len(TOPICS)} raw CDR topics on domain",
+            os.environ.get("ROS_DOMAIN_ID"),
+            file=sys.stderr,
+            flush=True,
+        )
 
-    def _on_msg(self, tid: int, min_period: float, msg) -> None:
+    def _on_raw_msg(self, tid: int, min_period: float, raw: bytes) -> None:
         if min_period > 0.0:
             now = time.monotonic()
             prev = self.last_emit.get(tid, 0.0)
             if now - prev < min_period:
                 return
             self.last_emit[tid] = now
-        raw = serialize_message(msg)
         pkt = HDR_STRUCT.pack(tid, len(raw)) + raw
         try:
             with self.write_lock:
@@ -79,7 +108,7 @@ class CameraRelayReader(Node):
             raise KeyboardInterrupt
         self.counts[tid] += 1
         c = self.counts[tid]
-        if c == 1 or c % 300 == 0:
+        if c == 1 or c % 600 == 0:
             print(f"[cam-relay-reader] tid={tid} forwarded={c}", file=sys.stderr, flush=True)
 
 
@@ -87,7 +116,6 @@ class CameraRelayWriter(Node):
     def __init__(self) -> None:
         super().__init__("hc_camera_relay_writer")
         self.pubs = {}
-        self.msg_classes = {}
         self.counts: dict[int, int] = {t[0]: 0 for t in TOPICS}
         for tid, topic, msg_cls, rel, _ in TOPICS:
             qos = QoSProfile(
@@ -105,34 +133,46 @@ class CameraRelayWriter(Node):
                 depth=2 if rel == "best_effort" else 1,
             )
             self.pubs[tid] = self.create_publisher(msg_cls, topic, qos)
-            self.msg_classes[tid] = msg_cls
-        print("[cam-relay-writer] publishing 6 topics on domain", os.environ.get("ROS_DOMAIN_ID"), file=sys.stderr, flush=True)
+        print(
+            f"[cam-relay-writer] publishing {len(TOPICS)} raw CDR topics on domain",
+            os.environ.get("ROS_DOMAIN_ID"),
+            file=sys.stderr,
+            flush=True,
+        )
 
     def pump_stdin(self) -> None:
         buf = sys.stdin.buffer
+        _try_enlarge_pipe(buf.fileno())
         while True:
-            hdr = buf.read(HDR_STRUCT.size)
-            if not hdr or len(hdr) < HDR_STRUCT.size:
+            hdr = _read_exact(buf, HDR_STRUCT.size)
+            if hdr is None:
                 break
             tid, length = HDR_STRUCT.unpack(hdr)
             if length > 32 * 1024 * 1024:
-                print(f"[cam-relay-writer] invalid packet length {length} for tid={tid}", file=sys.stderr, flush=True)
+                print(
+                    f"[cam-relay-writer] invalid packet length {length} for tid={tid}",
+                    file=sys.stderr,
+                    flush=True,
+                )
                 break
-            payload = buf.read(length)
-            if len(payload) < length:
+            payload = _read_exact(buf, length)
+            if payload is None:
                 break
-            msg_cls = self.msg_classes.get(tid)
-            if msg_cls is None:
+            pub = self.pubs.get(tid)
+            if pub is None:
                 continue
             try:
-                msg = deserialize_message(payload, msg_cls)
-                self.pubs[tid].publish(msg)
+                pub.publish(payload)
                 self.counts[tid] += 1
                 c = self.counts[tid]
-                if c == 1 or c % 300 == 0:
+                if c == 1 or c % 600 == 0:
                     print(f"[cam-relay-writer] tid={tid} published={c}", file=sys.stderr, flush=True)
             except Exception as exc:
-                print(f"[cam-relay-writer] deserialize/publish error tid={tid}: {exc}", file=sys.stderr, flush=True)
+                print(
+                    f"[cam-relay-writer] publish error tid={tid}: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
 
 
 def main() -> None:
@@ -145,6 +185,7 @@ def main() -> None:
         # Protect binary stdout pipe from native C/DDS stdout messages.
         pipe_fd = os.dup(1)
         os.dup2(2, 1)
+        _try_enlarge_pipe(pipe_fd)
         pipe_out = os.fdopen(pipe_fd, "wb", buffering=0)
 
     domain_id = int(os.environ.get("ROS_DOMAIN_ID", "0"))

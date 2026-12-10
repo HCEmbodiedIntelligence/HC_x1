@@ -48,7 +48,7 @@ waist:
   redis_port: 6379
   status_in_degrees: true
   command_rate_hz: 50
-  max_velocity_deg_s: 15.0
+  max_velocity_deg_s: 25.0
   speed_j_kp: 2.0
   speed_j_deadband_deg: 0.15
   cmd_timeout_sec: 0.25

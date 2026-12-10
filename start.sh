@@ -119,7 +119,7 @@ export PYTHONPATH="${PROJECT_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
 export MARVIN_SDK_PATH="${MARVIN_SDK_PATH:-${PROJECT_ROOT}/vendor/marvin}"
 export MARVIN_CONTRL_SDK_SUBDIR="${MARVIN_CONTRL_SDK_SUBDIR:-contrlSDK100343}"
 export HC_X1L_CAMERA_DOMAIN_ID="${HC_X1L_CAMERA_DOMAIN_ID:-21}"
-export HC_X1L_CYCLONEDDS_URI="${HC_X1L_CYCLONEDDS_URI:-file:///home/niic/cyclonedds/cyclonedds.xml}"
+export HC_X1L_CYCLONEDDS_URI="${HC_X1L_CYCLONEDDS_URI:-file://${PROJECT_ROOT}/src/hc_tj/hc_tj_camera_bridge/config/cyclonedds_domain21.xml}"
 
 set +u
 source /opt/ros/humble/setup.bash
@@ -176,20 +176,33 @@ if [[ "${ENABLE_CAMERA}" == true ]]; then
   if command -v systemctl >/dev/null 2>&1 && ! systemctl is-active --quiet watchdog-camera-driver.service; then
     log "警告: watchdog-camera-driver.service 未运行，Domain ${HC_X1L_CAMERA_DOMAIN_ID} 相机图像可能缺失"
   fi
-  if pgrep -f "image_jpeg_compressor|camera_domain_relay.py|camera_calibration_json_bridge" >/dev/null 2>&1; then
+  if pgrep -f "image_jpeg_compressor|depth_png_compressor|camera_domain_relay.py|camera_calibration_json_bridge" >/dev/null 2>&1; then
     log "清理旧相机桥接进程..."
     pkill -f "image_jpeg_compressor" 2>/dev/null || true
+    pkill -f "depth_png_compressor" 2>/dev/null || true
     pkill -f "camera_domain_relay.py" 2>/dev/null || true
     pkill -f "camera_calibration_json_bridge" 2>/dev/null || true
     sleep 1
   fi
 
-  CAM_NODES=()
-  [[ "${ENABLE_HEAD_CAMERA}" == true ]] && CAM_NODES+=(camera_bridge_head)
-  [[ "${ENABLE_WRIST_CAMERAS}" == true ]] && CAM_NODES+=(camera_bridge_left_wrist camera_bridge_right_wrist)
+  rm -f /dev/shm/hc_cam_clock_*.offset || true
+  CAM_SPECS=()
+  if [[ "${ENABLE_HEAD_CAMERA}" == true ]]; then
+    CAM_SPECS+=("image_jpeg_compressor:camera_bridge_head" "depth_png_compressor:camera_bridge_head_depth")
+  fi
+  if [[ "${ENABLE_WRIST_CAMERAS}" == true ]]; then
+    CAM_SPECS+=(
+      "image_jpeg_compressor:camera_bridge_left_wrist"
+      "depth_png_compressor:camera_bridge_left_wrist_depth"
+      "image_jpeg_compressor:camera_bridge_right_wrist"
+      "depth_png_compressor:camera_bridge_right_wrist_depth"
+    )
+  fi
 
-  for node in "${CAM_NODES[@]}"; do
-    log "启动 X1L 相机压缩节点 ${node} (Domain ${HC_X1L_CAMERA_DOMAIN_ID})..."
+  for spec in "${CAM_SPECS[@]}"; do
+    bin_name="${spec%%:*}"
+    node="${spec##*:}"
+    log "启动 X1L 相机压缩节点 ${node} (${bin_name}, Domain ${HC_X1L_CAMERA_DOMAIN_ID})..."
     setsid bash -c '
       set +u
       source /opt/ros/humble/setup.bash
@@ -201,9 +214,9 @@ if [[ "${ENABLE_CAMERA}" == true ]]; then
         export CYCLONEDDS_URI="$3"
       fi
       unset FASTRTPS_DEFAULT_PROFILES_FILE FASTDDS_DEFAULT_PROFILES_FILE
-      exec "$1/install/hc_tj_camera_bridge/lib/hc_tj_camera_bridge/image_jpeg_compressor" \
+      exec "$1/install/hc_tj_camera_bridge/lib/hc_tj_camera_bridge/$6" \
         --ros-args -r "__node:=$4" --params-file "$5"
-    ' _ "${PROJECT_ROOT}" "${HC_X1L_CAMERA_DOMAIN_ID}" "${HC_X1L_CYCLONEDDS_URI}" "${node}" "${CAMERA_CFG}" \
+    ' _ "${PROJECT_ROOT}" "${HC_X1L_CAMERA_DOMAIN_ID}" "${HC_X1L_CYCLONEDDS_URI}" "${node}" "${CAMERA_CFG}" "${bin_name}" \
       >"${LOG_DIR}/${node}.log" 2>&1 &
     PIDS+=("$!")
   done

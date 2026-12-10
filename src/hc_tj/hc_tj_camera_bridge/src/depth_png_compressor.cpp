@@ -4,6 +4,14 @@
 #endif
 
 #include <algorithm>
+#include <cmath>
+#include <cerrno>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <fcntl.h>
+#include <unistd.h>
+
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -67,6 +75,9 @@ public:
     png_compression_ = std::clamp(
       static_cast<int>(declare_parameter<int>("png_compression", 1)), 0, 12);
     use_sub_filter_ = declare_parameter<bool>("png_filter_sub", true);
+    output_frame_id_ = declare_parameter<std::string>("output_frame_id", "");
+    normalize_stamp_ = declare_parameter<bool>("normalize_stamp", true);
+    sync_clock_key_ = declare_parameter<std::string>("sync_clock_key", "");
 
     if (png_compression_ > 0) {
       compressor_ = libdeflate_alloc_compressor(png_compression_);
@@ -242,6 +253,12 @@ private:
 
     auto output = std::make_unique<sensor_msgs::msg::CompressedImage>();
     output->header = msg->header;
+    if (!output_frame_id_.empty()) {
+      output->header.frame_id = output_frame_id_;
+    }
+    if (normalize_stamp_) {
+      output->header.stamp = normalize_header_stamp(msg->header.stamp);
+    }
     // Lossless, directly decodable standard 16-bit PNG (RFC 2083).
     output->format = msg->encoding + "; png";
     if (!encode_16bit_png(msg->data.data(), msg->width, msg->height, msg->step, output->data)) {
@@ -261,6 +278,125 @@ private:
 
   int png_compression_ = 1;
   bool use_sub_filter_ = true;
+  std::string output_frame_id_;
+  bool normalize_stamp_ = true;
+
+  builtin_interfaces::msg::Time normalize_header_stamp(const builtin_interfaces::msg::Time & raw_stamp)
+  {
+    const int64_t now_ns = system_clock_.now().nanoseconds();
+    const int64_t raw_ns =
+      static_cast<int64_t>(raw_stamp.sec) * 1000000000LL +
+      static_cast<int64_t>(raw_stamp.nanosec);
+    if (raw_stamp.sec == 0) {
+      return rclcpp::Time(now_ns, RCL_SYSTEM_TIME);
+    }
+    if (std::llabs(now_ns - raw_ns) <= 10000000000LL) {
+      return raw_stamp;
+    }
+    if (sync_clock_key_.empty()) {
+      return rclcpp::Time(now_ns, RCL_SYSTEM_TIME);
+    }
+
+    const int64_t q_raw_ns = ((raw_ns + 500000LL) / 1000000LL) * 1000000LL;
+    const std::string path = "/dev/shm/hc_cam_clock_" + sync_clock_key_ + ".offset";
+
+    auto try_read_valid = [&](int64_t max_drift_ns, int64_t & out_offset) -> bool {
+      FILE * fp = std::fopen(path.c_str(), "r");
+      if (!fp) {
+        return false;
+      }
+      long long file_offset = 0;
+      long long created_ns = 0;
+      const int n = std::fscanf(fp, "%lld %lld", &file_offset, &created_ns);
+      std::fclose(fp);
+      if (n != 2) {
+        return false;
+      }
+      if (std::llabs(now_ns - static_cast<int64_t>(created_ns)) > 3600000000000LL) {
+        return false;
+      }
+      const int64_t mapped = static_cast<int64_t>(file_offset) + q_raw_ns;
+      if (std::llabs(mapped - now_ns) > max_drift_ns) {
+        return false;
+      }
+      out_offset = static_cast<int64_t>(file_offset);
+      return true;
+    };
+
+    auto write_replace = [&](int64_t new_offset) {
+      const std::string tmp = path + ".tmp." + std::to_string(static_cast<long long>(::getpid()));
+      FILE * fp = std::fopen(tmp.c_str(), "w");
+      if (fp) {
+        std::fprintf(fp, "%lld %lld\n",
+                     static_cast<long long>(new_offset),
+                     static_cast<long long>(now_ns));
+        std::fclose(fp);
+        std::rename(tmp.c_str(), path.c_str());
+      }
+    };
+
+    if (offset_initialized_) {
+      if (std::llabs((clock_offset_ns_ + q_raw_ns) - now_ns) <= 5000000000LL) {
+        const int64_t mapped_ns = clock_offset_ns_ + q_raw_ns;
+        builtin_interfaces::msg::Time out_stamp;
+        out_stamp.sec = static_cast<int32_t>(mapped_ns / 1000000000LL);
+        out_stamp.nanosec = static_cast<uint32_t>(mapped_ns % 1000000000LL);
+        return out_stamp;
+      }
+      int64_t disk_offset = 0;
+      if (try_read_valid(2000000000LL, disk_offset)) {
+        clock_offset_ns_ = disk_offset;
+      } else {
+        clock_offset_ns_ = now_ns - q_raw_ns;
+        write_replace(clock_offset_ns_);
+      }
+    } else {
+      const int64_t candidate_offset = now_ns - q_raw_ns;
+      const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+      if (fd >= 0) {
+        char buf[128];
+        const int len = std::snprintf(
+          buf, sizeof(buf), "%lld %lld\n",
+          static_cast<long long>(candidate_offset),
+          static_cast<long long>(now_ns));
+        if (len > 0) {
+          const ssize_t ignored = ::write(fd, buf, static_cast<size_t>(len));
+          (void)ignored;
+        }
+        ::close(fd);
+        clock_offset_ns_ = candidate_offset;
+        offset_initialized_ = true;
+      } else {
+        int64_t disk_offset = 0;
+        bool loaded = false;
+        for (int attempt = 0; attempt < 10; ++attempt) {
+          if (try_read_valid(5000000000LL, disk_offset)) {
+            loaded = true;
+            break;
+          }
+          ::usleep(5000);
+        }
+        if (loaded) {
+          clock_offset_ns_ = disk_offset;
+        } else {
+          clock_offset_ns_ = candidate_offset;
+          write_replace(clock_offset_ns_);
+        }
+        offset_initialized_ = true;
+      }
+    }
+
+    const int64_t mapped_ns = clock_offset_ns_ + q_raw_ns;
+    builtin_interfaces::msg::Time out_stamp;
+    out_stamp.sec = static_cast<int32_t>(mapped_ns / 1000000000LL);
+    out_stamp.nanosec = static_cast<uint32_t>(mapped_ns % 1000000000LL);
+    return out_stamp;
+  }
+
+  std::string sync_clock_key_;
+  bool offset_initialized_{false};
+  int64_t clock_offset_ns_{0};
+  rclcpp::Clock system_clock_{RCL_SYSTEM_TIME};
   libdeflate_compressor * compressor_ = nullptr;
   std::vector<uint8_t> scanline_buf_;
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr subscription_;

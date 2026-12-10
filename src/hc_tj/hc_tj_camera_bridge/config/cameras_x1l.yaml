@@ -5,12 +5,16 @@ camera_bridge_head:
     output_topic: "/observation/cameras/head/color/compressed"
     jpeg_quality: 80
     output_format: "jpeg"
+    output_frame_id: "eye_rgb_optical"
+    normalize_stamp: true
 
 camera_bridge_head_depth:
   ros__parameters:
     input_topic: "/cameras/eye/depth"
     output_topic: "/observation/cameras/head/depth/compressed"
     png_compression: 1
+    output_frame_id: "eye_rgb_optical"
+    normalize_stamp: true
 
 camera_bridge_overhead:
   ros__parameters:
@@ -25,12 +29,18 @@ camera_bridge_left_wrist:
     output_topic: "/observation/cameras/left_wrist/color/compressed"
     jpeg_quality: 80
     output_format: "jpeg"
+    output_frame_id: "left_wrist_color_optical_frame"
+    normalize_stamp: true
+    sync_clock_key: "left_wrist"
 
 camera_bridge_left_wrist_depth:
   ros__parameters:
     input_topic: "/cameras/Aleft/depth"
     output_topic: "/observation/cameras/left_wrist/depth/compressed"
     png_compression: 1
+    output_frame_id: "left_wrist_color_optical_frame"
+    normalize_stamp: true
+    sync_clock_key: "left_wrist"
 
 camera_bridge_right_wrist:
   ros__parameters:
@@ -38,12 +48,18 @@ camera_bridge_right_wrist:
     output_topic: "/observation/cameras/right_wrist/color/compressed"
     jpeg_quality: 80
     output_format: "jpeg"
+    output_frame_id: "right_wrist_color_optical_frame"
+    normalize_stamp: true
+    sync_clock_key: "right_wrist"
 
 camera_bridge_right_wrist_depth:
   ros__parameters:
     input_topic: "/cameras/Aright/depth"
     output_topic: "/observation/cameras/right_wrist/depth/compressed"
     png_compression: 1
+    output_frame_id: "right_wrist_color_optical_frame"
+    normalize_stamp: true
+    sync_clock_key: "right_wrist"
 
 camera_bridge_head_calibration:
   ros__parameters:
