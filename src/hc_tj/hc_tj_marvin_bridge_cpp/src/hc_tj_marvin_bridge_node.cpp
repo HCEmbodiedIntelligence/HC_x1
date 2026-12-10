@@ -688,6 +688,29 @@ bool HcTjMarvinBridgeNode::setup_control_mode() {
   if (hw_control_mode_ == "impedance") {
     double k[7] = {8.0, 8.0, 7.0, 6.0, 4.0, 3.0, 2.0};
     double d[7] = {0.25, 0.25, 0.25, 0.20, 0.15, 0.12, 0.10};
+#ifdef HC_TJ_MARVIN_SDK_100343
+    if (left_arm_control_enabled_) {
+      ok = OnSetJointLmt_A(joint_vel_ratio_, joint_acc_ratio_) && ok;
+      ok = OnSetJointKD_A(k, d) && ok;
+    }
+    if (right_arm_control_enabled_) {
+      ok = OnSetJointLmt_B(joint_vel_ratio_, joint_acc_ratio_) && ok;
+      ok = OnSetJointKD_B(k, d) && ok;
+    }
+    ok = OnSetSend() && ok;
+    sleep_ms(200);
+    ok = OnClearSet() && ok;
+    if (left_arm_control_enabled_) {
+      ok = OnSetTargetState_A(ARM_STATE_TORQ) && ok;
+      ok = OnSetImpType_A(ARM_IMP_JOINT) && ok;
+    }
+    if (right_arm_control_enabled_) {
+      ok = OnSetTargetState_B(ARM_STATE_TORQ) && ok;
+      ok = OnSetImpType_B(ARM_IMP_JOINT) && ok;
+    }
+    RCLCPP_INFO(this->get_logger(), "已提交启用机械臂的关节阻抗模式 (100343 两步切换)，速度/加速度 %d%%",
+                joint_vel_ratio_);
+#else
     if (left_arm_control_enabled_) {
       ok = OnSetTargetState_A(ARM_STATE_TORQ) && ok;
       ok = OnSetImpType_A(ARM_IMP_JOINT) && ok;
@@ -702,6 +725,7 @@ bool HcTjMarvinBridgeNode::setup_control_mode() {
     }
     RCLCPP_INFO(this->get_logger(), "已提交启用机械臂的关节阻抗模式，速度/加速度 %d%%",
                 joint_vel_ratio_);
+#endif
   } else {
     if (left_arm_control_enabled_) {
       ok = OnSetTargetState_A(ARM_STATE_POSITION) && ok;
@@ -780,6 +804,10 @@ void HcTjMarvinBridgeNode::setup_io_teleop_interfaces() {
       this->declare_parameter<std::string>("joint_cmd_topic", "/control/joint_cmd");
   const std::string hardware_ready_topic =
       this->declare_parameter<std::string>("hardware_ready_topic", "/status/hardware/ready");
+  const std::string emergency_stop_topic =
+      this->declare_parameter<std::string>("emergency_stop_topic", "/control/emergency_stop");
+  const std::string base_command_topic =
+      this->declare_parameter<std::string>("base_command_topic", "/action/base/command");
 
   joint_state_pub_ =
       this->create_publisher<sensor_msgs::msg::JointState>(joint_states_topic, 10);
@@ -797,9 +825,80 @@ void HcTjMarvinBridgeNode::setup_io_teleop_interfaces() {
   rclcpp::QoS ready_qos(rclcpp::KeepLast(1));
   ready_qos.reliable();
   ready_qos.transient_local();
+  emergency_stop_sub_ = this->create_subscription<std_msgs::msg::Bool>(
+      emergency_stop_topic, rclcpp::QoS(10).reliable(),
+      std::bind(&HcTjMarvinBridgeNode::emergency_stop_callback, this, std::placeholders::_1));
+  emergency_stop_pub_ = this->create_publisher<std_msgs::msg::Bool>(
+      emergency_stop_topic, rclcpp::QoS(10).reliable());
+  base_stop_pub_ = this->create_publisher<std_msgs::msg::Float64MultiArray>(
+      base_command_topic, 10);
   hardware_ready_pub_ = this->create_publisher<std_msgs::msg::Bool>(
       hardware_ready_topic, ready_qos);
   publish_hardware_ready(false);
+}
+
+void HcTjMarvinBridgeNode::hold_arms_at_current_position() {
+  if (!connect_arms_ || !robot_connected_) {
+    return;
+  }
+  DCSS dcss;
+  std::lock_guard<std::mutex> lock(sdk_mutex_);
+  OnGetBuf(&dcss);
+  for (int i = 0; i < 7; ++i) {
+    cmd_arm_deg_left_[static_cast<size_t>(i)] = dcss.m_Out[0].m_FB_Joint_Pos[i];
+    cmd_arm_deg_right_[static_cast<size_t>(i)] = dcss.m_Out[1].m_FB_Joint_Pos[i];
+  }
+  bool cleared = false;
+  for (int retry = 0; retry < 3; ++retry) {
+    if (OnClearSet()) {
+      cleared = true;
+      break;
+    }
+    sleep_ms(2);
+  }
+  if (!cleared) {
+    RCLCPP_WARN(this->get_logger(), "急停保持当前位置时 OnClearSet 失败");
+    return;
+  }
+  if (left_arm_control_enabled_) {
+    OnSetJointCmdPos_A(cmd_arm_deg_left_.data());
+  }
+  if (right_arm_control_enabled_) {
+    OnSetJointCmdPos_B(cmd_arm_deg_right_.data());
+  }
+  OnSetSend();
+}
+
+void HcTjMarvinBridgeNode::emergency_stop_callback(
+    const std_msgs::msg::Bool::SharedPtr msg) {
+  const bool stop = msg->data;
+  const bool prev = emergency_stop_.exchange(stop);
+  if (stop) {
+    RCLCPP_WARN(this->get_logger(),
+                "收到急停信号 (/control/emergency_stop=true)，立即中止运动并保持当前位置");
+    publish_hardware_ready(false);
+    hold_arms_at_current_position();
+    {
+      std::lock_guard<std::mutex> lock(waist_target_mutex_);
+      waist_target_valid_ = false;
+      waist_streaming_ = false;
+    }
+    if (waist_control_enabled_ && waist_cfg_.protocol == "speed_j") {
+      waist_send_speedj_stop();
+    }
+  } else if (prev) {
+    RCLCPP_INFO(this->get_logger(),
+                "急停已解除 (/control/emergency_stop=false)，刷新当前位置缓存");
+    if (connect_arms_ && robot_connected_) {
+      DCSS dcss;
+      std::lock_guard<std::mutex> lock(sdk_mutex_);
+      OnGetBuf(&dcss);
+      for (int i = 0; i < 7; ++i) {
+        cmd_arm_deg_left_[static_cast<size_t>(i)] = dcss.m_Out[0].m_FB_Joint_Pos[i];
+        cmd_arm_deg_right_[static_cast<size_t>(i)] = dcss.m_Out[1].m_FB_Joint_Pos[i];
+      }
+    }
+  }
 }
 
 void HcTjMarvinBridgeNode::publish_end_effector_feedback(
@@ -1000,6 +1099,12 @@ void HcTjMarvinBridgeNode::waist_send_command() {
   if (!waist_control_enabled_ || !waist_redis_ || waist_cfg_.channels.empty()) {
     return;
   }
+  if (emergency_stop_.load()) {
+    if (waist_cfg_.protocol == "speed_j") {
+      waist_send_speedj_stop();
+    }
+    return;
+  }
 
   std::vector<double> target;
   if (waist_homing_.load()) {
@@ -1167,6 +1272,37 @@ void HcTjMarvinBridgeNode::publish_joint_states() {
       OnGetBuf(&dcss);
     }
 
+    const bool emcy_now =
+        (dcss.m_State[0].m_ERRCode == ARM_ERR_Emcy) ||
+        (dcss.m_State[1].m_ERRCode == ARM_ERR_Emcy);
+    if (emcy_now && !marvin_emcy_latched_.exchange(true)) {
+      RCLCPP_ERROR(this->get_logger(),
+                   "检测到 Marvin 物理急停 (ARM_ERR_Emcy=13)，立即联动触发全机急停（双臂/腰部/底盘）");
+      emergency_stop_.store(true);
+      publish_hardware_ready(false);
+      {
+        std::lock_guard<std::mutex> lock(waist_target_mutex_);
+        waist_target_valid_ = false;
+        waist_streaming_ = false;
+      }
+      if (waist_control_enabled_ && waist_cfg_.protocol == "speed_j") {
+        waist_send_speedj_stop();
+      }
+      if (emergency_stop_pub_) {
+        std_msgs::msg::Bool stop_msg;
+        stop_msg.data = true;
+        emergency_stop_pub_->publish(stop_msg);
+      }
+      if (base_stop_pub_) {
+        std_msgs::msg::Float64MultiArray base_msg;
+        base_msg.data = {0.0, 0.0, 0.0};
+        base_stop_pub_->publish(base_msg);
+      }
+    } else if (!emcy_now && marvin_emcy_latched_.exchange(false)) {
+      RCLCPP_INFO(this->get_logger(),
+                  "Marvin 物理急停码 (ARM_ERR_Emcy=13) 已清除；软件安全锁保持激活，请在网页端手动解除");
+    }
+
     if (!cmd_target_initialized_) {
       for (int i = 0; i < 7; ++i) {
         cmd_arm_deg_left_[static_cast<size_t>(i)] = dcss.m_Out[0].m_FB_Joint_Pos[i];
@@ -1265,7 +1401,8 @@ void HcTjMarvinBridgeNode::publish_joint_states() {
   }
 
   joint_state_pub_->publish(msg);
-  const bool ready = (!connect_arms_ || (robot_connected_ && cmd_target_initialized_ && !homing_in_progress_.load())) &&
+  const bool ready = !emergency_stop_.load() &&
+                     (!connect_arms_ || (robot_connected_ && cmd_target_initialized_ && !homing_in_progress_.load())) &&
                      (!waist_control_enabled_ || (!waist_homing_.load() && waist_state_received_));
   publish_hardware_ready(ready);
 }
@@ -1278,8 +1415,8 @@ void HcTjMarvinBridgeNode::joint_cmd_callback(
     return;
   }
 
-  // 1. HC_X1 回零期间丢弃全部目标指令（包括双臂和腰部）
-  if (homing_in_progress_.load() || waist_homing_.load() || !hardware_ready_.load()) {
+  // 1. HC_X1 回零或急停期间丢弃全部目标指令（包括双臂和腰部）
+  if (emergency_stop_.load() || homing_in_progress_.load() || waist_homing_.load() || !hardware_ready_.load()) {
     return;
   }
 
@@ -1361,6 +1498,10 @@ void HcTjMarvinBridgeNode::home_waist() {
                             std::chrono::duration<double>(waist_cfg_.home_timeout_sec));
   bool reached = false;
   while (rclcpp::ok() && std::chrono::steady_clock::now() < deadline) {
+    if (emergency_stop_.load()) {
+      RCLCPP_WARN(this->get_logger(), "腰部回零被急停中断");
+      break;
+    }
     if (waist_reached(waist_cfg_.rest_j_pos_deg, waist_cfg_.home_tolerance_deg)) {
       reached = true;
       break;
@@ -1374,7 +1515,8 @@ void HcTjMarvinBridgeNode::home_waist() {
   // 松开后若遥操作仍在发 joint_cmd，腰部会立刻回到跟随；没有的话由看门狗保持位置
   waist_homing_.store(false);
   {
-    const bool ready = (!connect_arms_ || (robot_connected_ && cmd_target_initialized_ && !homing_in_progress_.load())) &&
+    const bool ready = !emergency_stop_.load() &&
+                       (!connect_arms_ || (robot_connected_ && cmd_target_initialized_ && !homing_in_progress_.load())) &&
                        (!waist_control_enabled_ || waist_state_received_);
     publish_hardware_ready(ready);
   }
@@ -1439,13 +1581,45 @@ void HcTjMarvinBridgeNode::home_robot() {
     return;
   }
 
-  RCLCPP_INFO(this->get_logger(), "开始回零（阻抗模式，插值 %d 步，每步 %d ms）...",
-              reset_interpolation_steps_, reset_interpolation_ms_);
+  {
+    DCSS dcss;
+    {
+      std::lock_guard<std::mutex> lock(sdk_mutex_);
+      OnGetBuf(&dcss);
+    }
+    RCLCPP_INFO(this->get_logger(),
+                "回零前状态检查: A(ERR=%d, State=%d), B(ERR=%d, State=%d)",
+                dcss.m_State[0].m_ERRCode, dcss.m_State[0].m_CurState,
+                dcss.m_State[1].m_ERRCode, dcss.m_State[1].m_CurState);
+    const int expected_state =
+        (hw_control_mode_ == "impedance") ? ARM_STATE_TORQ : ARM_STATE_POSITION;
+    const bool need_recover =
+        (home_left_arm &&
+         (dcss.m_State[0].m_ERRCode != 0 || dcss.m_State[0].m_CurState == 100 ||
+          dcss.m_State[0].m_CurState != expected_state)) ||
+        (home_right_arm &&
+         (dcss.m_State[1].m_ERRCode != 0 || dcss.m_State[1].m_CurState == 100 ||
+          dcss.m_State[1].m_CurState != expected_state));
+    if (need_recover) {
+      RCLCPP_WARN(this->get_logger(), "检测到机械臂异常或模式非期望值，尝试清错并重设控制模式...");
+      clear_arm_errors();
+      setup_control_mode();
+      if (!verify_control_mode()) {
+        RCLCPP_ERROR(this->get_logger(), "回零中止：机械臂清错/模式验证失败");
+        if (waist_thread.joinable()) {
+          waist_thread.join();
+        }
+        homing_in_progress_.store(false);
+        return;
+      }
+    }
+  }
 
   double start_deg_l[7]{};
   double start_deg_r[7]{};
   double home_deg_l[7]{};
   double home_deg_r[7]{};
+  double max_delta_deg = 0.0;
   {
     std::lock_guard<std::mutex> lock(sdk_mutex_);
     DCSS dcss;
@@ -1455,13 +1629,54 @@ void HcTjMarvinBridgeNode::home_robot() {
       start_deg_r[i] = dcss.m_Out[1].m_FB_Joint_Pos[i];
       home_deg_l[i] = left_cfg_.rest_j_pos[static_cast<size_t>(i)] * kRad2Deg;
       home_deg_r[i] = right_cfg_.rest_j_pos[static_cast<size_t>(i)] * kRad2Deg;
+      if (home_left_arm) {
+        max_delta_deg = std::max(max_delta_deg, std::abs(home_deg_l[i] - start_deg_l[i]));
+      }
+      if (home_right_arm) {
+        max_delta_deg = std::max(max_delta_deg, std::abs(home_deg_r[i] - start_deg_r[i]));
+      }
     }
   }
 
-  const int steps = std::max(1, reset_interpolation_steps_);
+  const int step_ms = std::max(1, reset_interpolation_ms_);
+  const int vel_steps = static_cast<int>(
+      std::ceil((max_delta_deg / 12.0) * (1000.0 / static_cast<double>(step_ms))));
+  const int steps = std::max(std::max(1, reset_interpolation_steps_), vel_steps);
+  const double est_sec = static_cast<double>(steps * step_ms) / 1000.0;
+  RCLCPP_INFO(this->get_logger(),
+              "开始慢速回零（最大关节行程 %.1f°，插值 %d 步 × %d ms ≈ %.1f s，限速 ≤12 deg/s）...",
+              max_delta_deg, steps, step_ms, est_sec);
+
   double cmd_l[7]{};
   double cmd_r[7]{};
+  bool aborted = false;
   for (int s = 1; s <= steps && rclcpp::ok(); ++s) {
+    if (emergency_stop_.load()) {
+      hold_arms_at_current_position();
+      RCLCPP_WARN(this->get_logger(), "双臂回零被急停中断，已保持当前位置");
+      aborted = true;
+      break;
+    }
+    if (s % 10 == 0) {
+      DCSS dcss;
+      {
+        std::lock_guard<std::mutex> lock(sdk_mutex_);
+        OnGetBuf(&dcss);
+      }
+      if ((home_left_arm &&
+           (dcss.m_State[0].m_ERRCode != 0 || dcss.m_State[0].m_CurState == 100)) ||
+          (home_right_arm &&
+           (dcss.m_State[1].m_ERRCode != 0 || dcss.m_State[1].m_CurState == 100))) {
+        RCLCPP_ERROR(this->get_logger(),
+                     "双臂回零过程中发生错误并中止: A(ERR=%d, State=%d), B(ERR=%d, State=%d)",
+                     dcss.m_State[0].m_ERRCode, dcss.m_State[0].m_CurState,
+                     dcss.m_State[1].m_ERRCode, dcss.m_State[1].m_CurState);
+        hold_arms_at_current_position();
+        aborted = true;
+        break;
+      }
+    }
+
     const double ratio = static_cast<double>(s) / static_cast<double>(steps);
     for (int i = 0; i < 7; ++i) {
       cmd_l[i] = start_deg_l[i] + (home_deg_l[i] - start_deg_l[i]) * ratio;
@@ -1469,14 +1684,23 @@ void HcTjMarvinBridgeNode::home_robot() {
     }
     {
       std::lock_guard<std::mutex> lock(sdk_mutex_);
-      OnClearSet();
-      if (home_left_arm) {
-        OnSetJointCmdPos_A(cmd_l);
+      bool cleared = false;
+      for (int retry = 0; retry < 3; ++retry) {
+        if (OnClearSet()) {
+          cleared = true;
+          break;
+        }
+        sleep_ms(2);
       }
-      if (home_right_arm) {
-        OnSetJointCmdPos_B(cmd_r);
+      if (cleared) {
+        if (home_left_arm) {
+          OnSetJointCmdPos_A(cmd_l);
+        }
+        if (home_right_arm) {
+          OnSetJointCmdPos_B(cmd_r);
+        }
+        OnSetSend();
       }
-      OnSetSend();
     }
     for (int i = 0; i < 7; ++i) {
       if (home_left_arm) {
@@ -1486,7 +1710,7 @@ void HcTjMarvinBridgeNode::home_robot() {
         cmd_arm_deg_right_[static_cast<size_t>(i)] = cmd_r[i];
       }
     }
-    sleep_ms(reset_interpolation_ms_);
+    sleep_ms(step_ms);
   }
 
   // 腰部行程可能远长于双臂那 steps*ms，必须等它跑完再解除 homing
@@ -1494,13 +1718,40 @@ void HcTjMarvinBridgeNode::home_robot() {
     waist_thread.join();
   }
 
+  {
+    DCSS dcss;
+    {
+      std::lock_guard<std::mutex> lock(sdk_mutex_);
+      OnGetBuf(&dcss);
+    }
+    double max_err_l = 0.0;
+    double max_err_r = 0.0;
+    for (int i = 0; i < 7; ++i) {
+      max_err_l = std::max(max_err_l, std::abs(dcss.m_Out[0].m_FB_Joint_Pos[i] - home_deg_l[i]));
+      max_err_r = std::max(max_err_r, std::abs(dcss.m_Out[1].m_FB_Joint_Pos[i] - home_deg_r[i]));
+    }
+    RCLCPP_INFO(this->get_logger(),
+                "%s: A(ERR=%d, State=%d, max_err=%.2f°), B(ERR=%d, State=%d, max_err=%.2f°)",
+                aborted ? "回零已中止" : "回零完成",
+                dcss.m_State[0].m_ERRCode, dcss.m_State[0].m_CurState, max_err_l,
+                dcss.m_State[1].m_ERRCode, dcss.m_State[1].m_CurState, max_err_r);
+  }
+
   homing_in_progress_.store(false);
-  RCLCPP_INFO(this->get_logger(), "回零完成");
+  const bool ready = !emergency_stop_.load() &&
+                     (!connect_arms_ || (robot_connected_ && cmd_target_initialized_)) &&
+                     (!waist_control_enabled_ || (!waist_homing_.load() && waist_state_received_));
+  publish_hardware_ready(ready);
 }
 
 void HcTjMarvinBridgeNode::reset_service_callback(
     const std_srvs::srv::Trigger::Request::SharedPtr /*request*/,
     std_srvs::srv::Trigger::Response::SharedPtr response) {
+  if (emergency_stop_.load()) {
+    response->success = false;
+    response->message = "急停激活中，禁止回零";
+    return;
+  }
   const bool arms_ready = connect_arms_ && robot_connected_ &&
       cmd_target_initialized_ &&
       (left_arm_control_enabled_ || right_arm_control_enabled_);

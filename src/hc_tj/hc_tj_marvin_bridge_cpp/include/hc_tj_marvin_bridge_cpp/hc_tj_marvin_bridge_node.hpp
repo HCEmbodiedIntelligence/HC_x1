@@ -88,6 +88,8 @@ class HcTjMarvinBridgeNode : public rclcpp::Node {
       const std::array<std::array<double, 7>, 2>& joint_positions_deg,
       const std::array<std::array<double, 6>, 2>& cartesian_wrenches);
   void joint_cmd_callback(const sensor_msgs::msg::JointState::SharedPtr msg);
+  void emergency_stop_callback(const std_msgs::msg::Bool::SharedPtr msg);
+  void hold_arms_at_current_position();
   void home_robot();
   void publish_hardware_ready(bool ready);
   void reset_service_callback(const std_srvs::srv::Trigger::Request::SharedPtr request,
@@ -169,6 +171,11 @@ class HcTjMarvinBridgeNode : public rclcpp::Node {
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joint_cmd_sub_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr reset_service_;
   rclcpp::TimerBase::SharedPtr state_timer_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr emergency_stop_sub_;
+  rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr emergency_stop_pub_;
+  rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr base_stop_pub_;
+  std::atomic<bool> emergency_stop_{false};
+  std::atomic<bool> marvin_emcy_latched_{false};
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr hardware_ready_pub_;
   std::atomic<bool> hardware_ready_{false};
 };

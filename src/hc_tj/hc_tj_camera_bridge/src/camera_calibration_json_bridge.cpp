@@ -142,11 +142,11 @@ inline tf2::Transform compute_x1l_qg_to_left_wrist_cam(const std::array<double, 
   const tf2::Transform t_zb = make_transform_xyz_rpy(
     {0.0, 0.0950996147617582, -0.0404999999999971, 3.1414, 0.0, 0.0});
   const tf2::Transform j1 = make_revolute_transform(
-    0.0, 0.0, 0.1586, 0.0, 0.0, 1.5707, 0.0, 0.0, 1.0, q[0]);
+    0.0, 0.0, 0.1586, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, q[0]);
   const tf2::Transform j2 = make_revolute_transform(
-    0.0, 0.0, 0.0, 1.5708, 1.5708, 0.0, 0.0, 0.0, 1.0, q[1]);
+    0.0, 0.0, 0.0, 1.5708, 0.0, 0.0, 0.0, 0.0, 1.0, q[1]);
   const tf2::Transform j3 = make_revolute_transform(
-    0.0, 0.264, 0.0, -1.5708, -1.5708, 0.0, 0.0, 0.0, 1.0, q[2]);
+    0.0, 0.264, 0.0, -1.5708, 0.0, 0.0, 0.0, 0.0, 1.0, q[2]);
   const tf2::Transform j4 = make_revolute_transform(
     0.018, 0.0, 0.0, -1.5708, 0.0, 3.1416, 0.0, 0.0, 1.0, q[3]);
   const tf2::Transform j5 = make_revolute_transform(
@@ -168,11 +168,11 @@ inline tf2::Transform compute_x1l_qg_to_right_wrist_cam(const std::array<double,
   const tf2::Transform t_yb = make_transform_xyz_rpy(
     {0.0, 0.0951003193947546, 0.0405000000000017, 0.0, 0.0, 0.0});
   const tf2::Transform j1 = make_revolute_transform(
-    0.0, 0.0, 0.1586, 0.0, 0.0, 1.5708, 0.0, 0.0, 1.0, q[0]);
+    0.0, 0.0, 0.1586, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, q[0]);
   const tf2::Transform j2 = make_revolute_transform(
-    0.0, 0.0, 0.0, 1.5708, -1.5708, 0.0, 0.0, 0.0, 1.0, q[1]);
+    0.0, 0.0, 0.0, 1.5708, 0.0, 0.0, 0.0, 0.0, 1.0, q[1]);
   const tf2::Transform j3 = make_revolute_transform(
-    0.0, 0.264, 0.0, -1.5708, -1.5708, 0.0, 0.0, 0.0, 1.0, q[2]);
+    0.0, 0.264, 0.0, -1.5708, 0.0, 0.0, 0.0, 0.0, 1.0, q[2]);
   const tf2::Transform j4 = make_revolute_transform(
     0.018, 0.0, 0.0, -1.5708, 0.0, 3.1416, 0.0, 0.0, 1.0, q[3]);
   const tf2::Transform j5 = make_revolute_transform(

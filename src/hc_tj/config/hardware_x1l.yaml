@@ -12,7 +12,7 @@ joint_vel_ratio: 100
 joint_acc_ratio: 100
 
 control_rate_hz: 100
-reset_interpolation_steps: 200
+reset_interpolation_steps: 1200
 reset_interpolation_ms: 10
 auto_home_on_start: false
 
@@ -27,7 +27,7 @@ left_arm:
     - Joint5_L
     - Joint6_L
     - Joint7_L
-  rest_j_pos: [0.511018, 1.046380, -0.183758, -1.935924, 0.261667, 0.184824, -0.002703]
+  rest_j_pos: [2.081814, -0.524416, -1.754554, -1.935924, 0.261667, 0.184824, -0.002703]
 
 right_arm:
   sdk_arm: B
@@ -39,7 +39,7 @@ right_arm:
     - Joint5_R
     - Joint6_R
     - Joint7_R
-  rest_j_pos: [-0.510775, -1.046212, 0.183595, -1.935930, -0.261666, 0.184824, 0.002703]
+  rest_j_pos: [-2.081572, -0.524584, 1.754392, -1.935930, -0.261666, 0.184824, 0.002703]
 
 # X1L 腰部由 JointDriver 驱动：3 轴折叠 (body_flex) + 1 轴旋转 (body_twist)
 waist:
@@ -48,7 +48,7 @@ waist:
   redis_port: 6379
   status_in_degrees: true
   command_rate_hz: 50
-  max_velocity_deg_s: 20.0
+  max_velocity_deg_s: 15.0
   speed_j_kp: 2.0
   speed_j_deadband_deg: 0.15
   cmd_timeout_sec: 0.25
@@ -60,15 +60,15 @@ waist:
       joints: [JGJ_Joint, QGJ_Joint, YGJ_Joint]
       redis_key_command: body_flex_move
       redis_key_status: body_flex_status
-      joint_limits_lower_deg: [-60.0, 0.0, -104.0]
-      joint_limits_upper_deg: [33.0, 133.0, 62.0]
+      joint_limits_lower_deg: [-45.0, 20.0, -55.0]
+      joint_limits_upper_deg: [0.0, 95.0, 5.0]
       rest_j_pos: [-0.45, 0.90, -0.45]
     - name: body_twist
       joints: [QG_Joint]
       redis_key_command: body_twist_move
       redis_key_status: body_twist_status
-      joint_limits_lower_deg: [-90.0]
-      joint_limits_upper_deg: [85.0]
+      joint_limits_lower_deg: [-35.0]
+      joint_limits_upper_deg: [35.0]
       rest_j_pos: [0.0]
 
 # joint_states 双臂部分顺序（与 x1l.urdf / controller_v23.yml 一致，先右臂后左臂）

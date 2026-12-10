@@ -13,7 +13,15 @@ if(NOT DEFINED MARVIN_SDK_PATH)
   endif()
 endif()
 
-set(MARVIN_CONTRL_SDK_DIR "${MARVIN_SDK_PATH}/contrlSDK")
+if(NOT DEFINED MARVIN_CONTRL_SDK_SUBDIR)
+  if(DEFINED ENV{MARVIN_CONTRL_SDK_SUBDIR} AND NOT "$ENV{MARVIN_CONTRL_SDK_SUBDIR}" STREQUAL "")
+    set(MARVIN_CONTRL_SDK_SUBDIR "$ENV{MARVIN_CONTRL_SDK_SUBDIR}")
+  else()
+    set(MARVIN_CONTRL_SDK_SUBDIR "contrlSDK")
+  endif()
+endif()
+set(MARVIN_CONTRL_SDK_DIR "${MARVIN_SDK_PATH}/${MARVIN_CONTRL_SDK_SUBDIR}")
+message(STATUS "Using Marvin control SDK: ${MARVIN_CONTRL_SDK_DIR}")
 set(MARVIN_KINEMATICS_SDK_DIR "${MARVIN_SDK_PATH}/kinematicsSDK")
 if(NOT EXISTS "${MARVIN_CONTRL_SDK_DIR}/MarvinSDK.h")
   message(FATAL_ERROR "Marvin SDK not found at ${MARVIN_CONTRL_SDK_DIR}")
@@ -64,6 +72,9 @@ add_library(hc_tj_marvin_bridge_core STATIC
 )
 target_include_directories(hc_tj_marvin_bridge_core PUBLIC ${HC_TJ_INCLUDES})
 target_compile_definitions(hc_tj_marvin_bridge_core PRIVATE CMPL_LIN)
+if(MARVIN_CONTRL_SDK_SUBDIR STREQUAL "contrlSDK100343")
+  target_compile_definitions(hc_tj_marvin_bridge_core PRIVATE HC_TJ_MARVIN_SDK_100343=1)
+endif()
 ament_target_dependencies(hc_tj_marvin_bridge_core
   rclcpp
   geometry_msgs

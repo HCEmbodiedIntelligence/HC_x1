@@ -19,6 +19,7 @@ TELEOP_WS="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 ENABLE_CAMERA=true
 ENABLE_WRIST_CAMERAS=true
 ENABLE_CHASSIS=false
+ENABLE_GPIO_ESTOP=true
 WAIST_CONTROL="false"
 UPPER_BODY_ARGS=()
 CHASSIS_ARGS=()
@@ -51,6 +52,12 @@ for arg in "$@"; do
       ;;
     waist_control:=false|waist_control:=0|waist_control:=no|waist_control:=off)
       WAIST_CONTROL="false"
+      ;;
+    --no-gpio-estop|gpio_estop:=false|gpio_estop:=0|gpio_estop:=no|gpio_estop:=off)
+      ENABLE_GPIO_ESTOP=false
+      ;;
+    gpio_estop:=true|gpio_estop:=1|gpio_estop:=yes|gpio_estop:=on)
+      ENABLE_GPIO_ESTOP=true
       ;;
     *)
       UPPER_BODY_ARGS+=("$arg")
@@ -124,6 +131,17 @@ if [[ "${ENABLE_CAMERA}" == true ]]; then
   start_component camera "${SCRIPT_DIR}/run_camera_bridge.sh" \
     "config_file:=${CAMERA_CFG}" \
     "enable_wrist_bridges:=${ENABLE_WRIST_CAMERAS}"
+fi
+
+GPIO_ESTOP_PATH="${HC_GPIO_ESTOP_PATH:-/sys/class/gpio/gpio309/value}"
+if [[ "${ENABLE_GPIO_ESTOP}" == true && -r "${GPIO_ESTOP_PATH}" ]]; then
+  setsid bash -c 'set +u; source /opt/ros/humble/setup.bash; set -u; exec /usr/bin/python3 -u "$1" --gpio-path "$2" --trigger-value "$3"' \
+    _ "${TELEOP_WS}/hc_x1/gpio_estop_bridge.py" "${GPIO_ESTOP_PATH}" "${HC_GPIO_ESTOP_TRIGGER:-1}" \
+    >"${LOG_DIR}/gpio_estop.log" 2>&1 &
+  pid=$!
+  PIDS+=("${pid}")
+  STARTED+=("gpio_estop")
+  log "gpio_estop PID=${pid} 日志: ${LOG_DIR}/gpio_estop.log"
 fi
 
 log "已全部启动: ${STARTED[*]}（日志目录: ${LOG_DIR}）"
