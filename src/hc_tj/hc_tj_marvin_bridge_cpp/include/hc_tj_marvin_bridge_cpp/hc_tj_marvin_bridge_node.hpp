@@ -28,6 +28,9 @@ struct ArmSideConfig {
   char sdk_arm{'A'};
   std::vector<std::string> arm_joints;
   std::array<double, 7> rest_j_pos{};
+  bool has_tool_params{false};
+  std::array<double, 6> tool_kine{};
+  std::array<double, 10> tool_dyn{};
 };
 
 struct WaistChannelConfig {
@@ -75,7 +78,7 @@ class HcTjMarvinBridgeNode : public rclcpp::Node {
  private:
   void load_config(const std::string& config_path);
   void build_joint_name_map();
-  void setup_io_teleop_interfaces();
+  void setup_ros_interfaces();
 
   bool connect_robot();
   bool clear_arm_errors();

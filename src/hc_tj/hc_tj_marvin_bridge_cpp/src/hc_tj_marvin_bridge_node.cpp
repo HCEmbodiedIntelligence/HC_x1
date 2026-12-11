@@ -152,6 +152,17 @@ ArmSideConfig parse_arm_side(const YAML::Node& node) {
   }
   cfg.arm_joints = parse_string_list(node["arm_joints"]);
   cfg.rest_j_pos = parse_rest_j_pos7(node["rest_j_pos"]);
+  if (const YAML::Node dyn = node["tool_dyn"]; dyn && dyn.IsSequence() && dyn.size() == 10) {
+    for (size_t i = 0; i < 10; ++i) {
+      cfg.tool_dyn[i] = dyn[i].as<double>();
+    }
+    cfg.has_tool_params = true;
+  }
+  if (const YAML::Node kine = node["tool_kine"]; kine && kine.IsSequence() && kine.size() == 6) {
+    for (size_t i = 0; i < 6; ++i) {
+      cfg.tool_kine[i] = kine[i].as<double>();
+    }
+  }
   return cfg;
 }
 
@@ -224,7 +235,7 @@ HcTjMarvinBridgeNode::HcTjMarvinBridgeNode(const std::string& config_path)
                 right_arm_control_enabled_ ? "开启" : "只读");
   }
 
-  setup_io_teleop_interfaces();
+  setup_ros_interfaces();
   start_waist_thread();
 
   control_rate_hz_ = this->declare_parameter<double>("control_rate_hz", control_rate_hz_);
@@ -236,7 +247,7 @@ HcTjMarvinBridgeNode::HcTjMarvinBridgeNode(const std::string& config_path)
   RCLCPP_INFO(this->get_logger(),
               "[hc_tj] Marvin 双臂桥接已启动，config: %s", resolved_config.c_str());
   RCLCPP_INFO(this->get_logger(),
-              "joint_states %.0f Hz；启动自动回零=%s，后续回零用 io_teleop_reset_robot",
+              "joint_states %.0f Hz；启动自动回零=%s，后续回零用 /reset_robot",
               control_rate_hz_, auto_home_on_start_ ? "是" : "否");
   if (!waist_cfg_.enabled) {
     RCLCPP_INFO(this->get_logger(), "腰部集成关闭，joint_states 仅含 %zu 个双臂关节",
@@ -684,7 +695,25 @@ bool HcTjMarvinBridgeNode::setup_control_mode() {
   }
 
   std::lock_guard<std::mutex> lock(sdk_mutex_);
-  bool ok = OnClearSet();
+  bool ok = true;
+  const bool apply_left_tool = left_arm_control_enabled_ && left_cfg_.has_tool_params;
+  const bool apply_right_tool = right_arm_control_enabled_ && right_cfg_.has_tool_params;
+  if (apply_left_tool || apply_right_tool) {
+    ok = OnClearSet() && ok;
+    if (apply_left_tool) {
+      ok = OnSetTool_A(left_cfg_.tool_kine.data(), left_cfg_.tool_dyn.data()) && ok;
+      RCLCPP_INFO(this->get_logger(), "已下发左臂 (Arm A) 工具动力学参数: mass=%.3f kg",
+                  left_cfg_.tool_dyn[0]);
+    }
+    if (apply_right_tool) {
+      ok = OnSetTool_B(right_cfg_.tool_kine.data(), right_cfg_.tool_dyn.data()) && ok;
+      RCLCPP_INFO(this->get_logger(), "已下发右臂 (Arm B) 工具动力学参数: mass=%.3f kg",
+                  right_cfg_.tool_dyn[0]);
+    }
+    ok = OnSetSend() && ok;
+    sleep_ms(200);
+  }
+  ok = OnClearSet() && ok;
   if (hw_control_mode_ == "impedance") {
     double k[7] = {8.0, 8.0, 7.0, 6.0, 4.0, 3.0, 2.0};
     double d[7] = {0.25, 0.25, 0.25, 0.20, 0.15, 0.12, 0.10};
@@ -793,7 +822,7 @@ void HcTjMarvinBridgeNode::publish_hardware_ready(bool ready) {
   hardware_ready_pub_->publish(msg);
 }
 
-void HcTjMarvinBridgeNode::setup_io_teleop_interfaces() {
+void HcTjMarvinBridgeNode::setup_ros_interfaces() {
   const std::string joint_states_topic =
       this->declare_parameter<std::string>("joint_states_topic", "/observation/joint_states");
   const std::string ee_poses_topic =
@@ -1770,7 +1799,7 @@ void HcTjMarvinBridgeNode::reset_service_callback(
     return;
   }
 
-  RCLCPP_INFO(this->get_logger(), "收到 io_teleop_reset_robot 回零请求（双臂=%s，腰部=%s）",
+  RCLCPP_INFO(this->get_logger(), "收到 /reset_robot 回零请求（双臂=%s，腰部=%s）",
               arms_ready ? "是" : "否", waist_ready ? "是" : "否");
   publish_hardware_ready(false);
   std::thread([this]() { home_robot(); }).detach();
