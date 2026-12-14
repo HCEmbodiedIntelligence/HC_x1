@@ -69,14 +69,22 @@ OmniHandO10Rs485BridgeNode::OmniHandO10Rs485BridgeNode()
       declare_parameter<double>("vr_trigger_deadzone", 0.02);
   vr_close_time_sec_ = declare_parameter<double>("vr_close_time_sec", 0.6);
   vr_open_time_sec_ = declare_parameter<double>("vr_open_time_sec", 0.6);
+  joint_command_timeout_sec_ =
+      declare_parameter<double>("joint_command_timeout_sec", 0.5);
+  hardware_ready_timeout_sec_ =
+      declare_parameter<double>("hardware_ready_timeout_sec", 0.5);
   vr_command_timeout_sec_ =
       declare_parameter<double>("vr_command_timeout_sec", 0.5);
 
+  if (!std::isfinite(joint_command_timeout_sec_) || joint_command_timeout_sec_ <= 0.0 ||
+      !std::isfinite(hardware_ready_timeout_sec_) || hardware_ready_timeout_sec_ <= 0.0) {
+    throw std::invalid_argument("Hand and ready timeouts must be finite and positive");
+  }
   if (vr_axis_max_ <= vr_axis_min_) {
     throw std::invalid_argument("vr_axis_max must be greater than vr_axis_min");
   }
   if (vr_close_time_sec_ <= 0.0 || vr_open_time_sec_ <= 0.0 ||
-      vr_command_timeout_sec_ <= 0.0) {
+      !std::isfinite(vr_command_timeout_sec_) || vr_command_timeout_sec_ <= 0.0) {
     throw std::invalid_argument(
         "VR trigger close/open/timeout durations must be positive");
   }
@@ -96,7 +104,6 @@ OmniHandO10Rs485BridgeNode::OmniHandO10Rs485BridgeNode()
       throw std::runtime_error("Failed to init right hand on " + right_uart_port_);
     }
     right_.enabled = true;
-    right_.last_init_time = now();
   }
 
   if (enable_left_) {
@@ -104,69 +111,68 @@ OmniHandO10Rs485BridgeNode::OmniHandO10Rs485BridgeNode()
       throw std::runtime_error("Failed to init left hand on " + left_uart_port_);
     }
     left_.enabled = true;
-    left_.last_init_time = now();
   }
 
   if (enable_vr_trigger_control_) {
     hand_trigger_pub_ = create_publisher<geometry_msgs::msg::PoseArray>(
         hand_trigger_topic_, rclcpp::QoS(20));
     rclcpp::SensorDataQoS vr_qos;
-    vr_qos.keep_last(5);
+    vr_qos.keep_last(1);
     vr_data_sub_ = create_subscription<io_msgs2::msg::VrData>(
         vr_data_topic_, vr_qos,
         [this](const io_msgs2::msg::VrData::SharedPtr msg) { onVrData(msg); });
-    right_.finger_directions = interpolateVrMotorPos(0.0);
-    left_.finger_directions = interpolateVrMotorPos(0.0);
     last_control_time_ = std::chrono::steady_clock::now();
   }
 
-  rclcpp::QoS cmd_qos(10);
-  cmd_qos.best_effort();
+  // All callbacks share the node's mutually exclusive callback group. The
+  // enable and stop-reset messages may arrive in either order.
+  using std_msgs::msg::Bool;
+  ready_sub_ = create_subscription<Bool>(
+      "/status/hardware/ready", rclcpp::QoS(10),
+      [this](const Bool::SharedPtr msg) {
+        const auto now = std::chrono::steady_clock::now();
+        if (!msg->data || !ready(now)) {
+          clearTargets();
+        }
+        hardware_ready_ = msg->data;
+        last_ready_time_ = now;
+      });
+  enable_sub_ = create_subscription<Bool>(
+      "/control/hardware/enabled", rclcpp::QoS(10),
+      [this](const Bool::SharedPtr msg) {
+        hardware_enabled_ = msg->data;
+        if (!hardware_enabled_) {
+          clearTargets();
+        }
+      });
+  stop_sub_ = create_subscription<Bool>(
+      "/control/emergency_stop", rclcpp::QoS(10),
+      [this](const Bool::SharedPtr msg) {
+        emergency_stopped_ = msg->data;
+        if (emergency_stopped_) {
+          hardware_enabled_ = false;
+          clearTargets();
+        }
+      });
 
+  rclcpp::QoS cmd_qos(1);
+  cmd_qos.best_effort();
   if (enable_right_ && !enable_vr_trigger_control_) {
     right_sub_ = create_subscription<sensor_msgs::msg::JointState>(
         "/action/right_hand/joint_states", cmd_qos,
         [this](const sensor_msgs::msg::JointState::SharedPtr msg) {
-          if (msg->name.size() != msg->position.size()) {
-            return;
-          }
-          if (ignore_placeholder_finger_cmd_ &&
-              isPlaceholderFingerCommand(*msg, placeholder_joint_threshold_)) {
-            return;
-          }
-          if (!updateFingerDirectionsFromJointState(
-                  right_.finger_range, msg->name, msg->position,
-                  right_.finger_directions)) {
-            RCLCPP_WARN_THROTTLE(
-                get_logger(), *get_clock(), 5000,
-                "忽略无效右手指令，期望包含 10 个物理手指关节与连续目标值");
-          }
+          onJointCommand(right_, *msg);
         });
   }
-
   if (enable_left_ && !enable_vr_trigger_control_) {
     left_sub_ = create_subscription<sensor_msgs::msg::JointState>(
         "/action/left_hand/joint_states", cmd_qos,
         [this](const sensor_msgs::msg::JointState::SharedPtr msg) {
-          if (msg->name.size() != msg->position.size()) {
-            return;
-          }
-          if (ignore_placeholder_finger_cmd_ &&
-              isPlaceholderFingerCommand(*msg, placeholder_joint_threshold_)) {
-            return;
-          }
-          if (!updateFingerDirectionsFromJointState(
-                  left_.finger_range, msg->name, msg->position,
-                  left_.finger_directions)) {
-            RCLCPP_WARN_THROTTLE(
-                get_logger(), *get_clock(), 5000,
-                "忽略无效左手指令，期望包含 10 个物理手指关节与连续目标值");
-          }
+          onJointCommand(left_, *msg);
         });
   }
 
   control_timer_ = create_wall_timer(10ms, [this]() { onControlTimer(); });
-  init_timer_ = create_wall_timer(100ms, [this]() { onInitTimer(); });
 
   hand_joint_state_pub_ = create_publisher<sensor_msgs::msg::JointState>(
       hand_joint_state_topic_, rclcpp::QoS(20));
@@ -236,11 +242,53 @@ bool OmniHandO10Rs485BridgeNode::initHand(HandController &ctrl,
   return true;
 }
 
-void OmniHandO10Rs485BridgeNode::sendPositions(HandController &ctrl) {
-  if (!ctrl.enabled || !ctrl.init_done || !ctrl.hand) {
+bool OmniHandO10Rs485BridgeNode::ready(
+    std::chrono::steady_clock::time_point now) const {
+  const std::chrono::duration<double> age = now - last_ready_time_;
+  return hardware_ready_ && age.count() <= hardware_ready_timeout_sec_;
+}
+
+bool OmniHandO10Rs485BridgeNode::canControl() const {
+  return hardware_enabled_ && !emergency_stopped_ &&
+         ready(std::chrono::steady_clock::now());
+}
+
+void OmniHandO10Rs485BridgeNode::clearTargets() {
+  for (auto *ctrl : {&left_, &right_}) {
+    ctrl->finger_directions.clear();
+    ctrl->vr_target_closure = 0.0;
+    ctrl->vr_trigger_pressed = false;
+  }
+  vr_data_received_ = false;
+  vr_timeout_active_ = false;
+}
+
+void OmniHandO10Rs485BridgeNode::onJointCommand(
+    HandController &ctrl, const sensor_msgs::msg::JointState &msg) {
+  if (!canControl() || (ignore_placeholder_finger_cmd_ &&
+                        isPlaceholderFingerCommand(msg, placeholder_joint_threshold_))) {
+    ctrl.finger_directions.clear();
     return;
   }
-  if (ctrl.finger_directions.size() != 10) {
+  if (!updateFingerDirectionsFromJointState(ctrl.finger_range, msg.name, msg.position,
+                                           ctrl.finger_directions)) {
+    ctrl.finger_directions.clear();
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+                         "无效手指指令，已清除该手目标，要求包含全部 10 个物理关节");
+    return;
+  }
+  ctrl.last_joint_command = std::chrono::steady_clock::now();
+}
+
+void OmniHandO10Rs485BridgeNode::sendPositions(HandController &ctrl) {
+  if (!ctrl.enabled || !ctrl.hand) {
+    return;
+  }
+  const bool expired = !enable_vr_trigger_control_ &&
+      std::chrono::steady_clock::now() - ctrl.last_joint_command >
+          std::chrono::duration<double>(joint_command_timeout_sec_);
+  if (!canControl() || expired || ctrl.finger_directions.size() != 10) {
+    ctrl.finger_directions.clear();
     readPositions(ctrl);
     return;
   }
@@ -259,7 +307,7 @@ void OmniHandO10Rs485BridgeNode::sendPositions(HandController &ctrl) {
 }
 
 void OmniHandO10Rs485BridgeNode::readPositions(HandController &ctrl) {
-  if (!ctrl.enabled || !ctrl.init_done || !ctrl.hand) {
+  if (!ctrl.enabled || !ctrl.hand) {
     return;
   }
   try {
@@ -275,7 +323,7 @@ void OmniHandO10Rs485BridgeNode::readPositions(HandController &ctrl) {
 }
 
 void OmniHandO10Rs485BridgeNode::onControlTimer() {
-  if (enable_vr_trigger_control_) {
+  if (enable_vr_trigger_control_ && vr_data_received_ && canControl()) {
     updateVrTriggerControl();
   }
   if (enable_right_) {
@@ -284,65 +332,6 @@ void OmniHandO10Rs485BridgeNode::onControlTimer() {
   if (enable_left_) {
     sendPositions(left_);
   }
-}
-
-bool OmniHandO10Rs485BridgeNode::stepInitGrasp(HandController &ctrl,
-                                               const char *name, bool is_left) {
-  if (!ctrl.enabled || ctrl.init_done || !ctrl.hand) {
-    return ctrl.init_done;
-  }
-
-  const double elapsed = (now() - ctrl.last_init_time).seconds();
-  if (enable_vr_trigger_control_) {
-    if (ctrl.init_step == 0) {
-      RCLCPP_INFO(get_logger(), "%s: 扳机模式初始化到标定张开位", name);
-      ctrl.hand->SetAllJointMotorPosi(vrTriggerOpenMotorPos());
-      ctrl.finger_directions = interpolateVrMotorPos(0.0);
-      ctrl.vr_closure = 0.0;
-      ctrl.vr_target_closure = 0.0;
-      ctrl.last_init_time = now();
-      ctrl.init_step = 1;
-      return false;
-    }
-    if (elapsed >= 0.5) {
-      RCLCPP_INFO(get_logger(), "%s: 扳机模式初始化完成", name);
-      ctrl.init_done = true;
-    }
-    return ctrl.init_done;
-  }
-
-  switch (ctrl.init_step) {
-    case 0:
-      RCLCPP_INFO(get_logger(), "%s: 执行初始化抓握...", name);
-      ctrl.hand->SetAllJointMotorPosi(openMotorPos(is_left));
-      ctrl.last_init_time = now();
-      ctrl.init_step = 1;
-      break;
-    case 1:
-      if (elapsed >= 1.0) {
-        ctrl.hand->SetAllJointMotorPosi(graspMotorPos());
-        ctrl.last_init_time = now();
-        ctrl.init_step = 2;
-      }
-      break;
-    case 2:
-      if (elapsed >= 1.0) {
-        ctrl.hand->SetAllJointMotorPosi(openMotorPos(is_left));
-        ctrl.last_init_time = now();
-        ctrl.init_step = 3;
-      }
-      break;
-    case 3:
-      if (elapsed >= 0.5) {
-        RCLCPP_INFO(get_logger(), "%s: 初始化完成", name);
-        ctrl.init_done = true;
-      }
-      break;
-    default:
-      ctrl.init_done = true;
-      break;
-  }
-  return ctrl.init_done;
 }
 
 void OmniHandO10Rs485BridgeNode::updateVrHandTarget(
@@ -362,7 +351,12 @@ void OmniHandO10Rs485BridgeNode::updateVrHandTarget(
 
 void OmniHandO10Rs485BridgeNode::onVrData(
     const io_msgs2::msg::VrData::SharedPtr msg) {
-  if (enable_vr_trigger_control_) {
+  if (enable_vr_trigger_control_ && canControl()) {
+    if ((enable_left_ && !std::isfinite(msg->l_index_axis)) ||
+        (enable_right_ && !std::isfinite(msg->r_index_axis))) {
+      clearTargets();
+      return;
+    }
     last_vr_data_time_ = std::chrono::steady_clock::now();
     vr_data_received_ = true;
     vr_timeout_active_ = false;
@@ -484,14 +478,6 @@ void OmniHandO10Rs485BridgeNode::updateVrTriggerControl() {
   update(right_);
 }
 
-void OmniHandO10Rs485BridgeNode::onInitTimer() {
-  const bool right_done = !enable_right_ || stepInitGrasp(right_, "右手", false);
-  const bool left_done = !enable_left_ || stepInitGrasp(left_, "左手", true);
-  if (right_done && left_done) {
-    init_timer_->cancel();
-  }
-}
-
 void OmniHandO10Rs485BridgeNode::collectTactileData(HandController &ctrl,
                                                     std::vector<double> &data,
                                                     size_t start_idx) {
@@ -516,18 +502,17 @@ void OmniHandO10Rs485BridgeNode::collectTactileData(HandController &ctrl,
 }
 
 void OmniHandO10Rs485BridgeNode::onVibrationTimer() {
-  if ((!enable_right_ || !right_.init_done) &&
-      (!enable_left_ || !left_.init_done)) {
+  if (!enable_right_ && !enable_left_) {
     return;
   }
 
   std_msgs::msg::Float64MultiArray msg;
   msg.data.assign(10, 0.0);
 
-  if (enable_right_ && right_.init_done) {
+  if (enable_right_) {
     collectTactileData(right_, msg.data, 0);
   }
-  if (enable_left_ && left_.init_done) {
+  if (enable_left_) {
     collectTactileData(left_, msg.data, 5);
   }
 

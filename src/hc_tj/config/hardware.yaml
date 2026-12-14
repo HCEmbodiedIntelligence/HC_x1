@@ -16,7 +16,7 @@ joint_acc_ratio: 100
 control_rate_hz: 100
 reset_interpolation_steps: 200
 reset_interpolation_ms: 10
-auto_home_on_start: true
+auto_home_on_start: false
 
 # SDK Arm A = 左臂, Arm B = 右臂（与 TJ 现场接线一致）
 left_arm:
@@ -63,7 +63,7 @@ waist:
   max_velocity_deg_s: 20.0    # 控制器侧限速，SDK 要求 (0, 90]
   servo_timeout_ms: 100       # 控制器看门狗，SDK 要求 [10, 1000]
   cmd_timeout_sec: 0.25       # joint_cmd 断流判定，超时停发交给看门狗
-  state_timeout_sec: 0.5      # 反馈停更告警阈值，超时仍沿用最后一帧
+  state_timeout_sec: 0.5      # 最旧通道的反馈时限，超时撤销就绪
 
   # action 30 伺服线程直接 sendJointPositions，控制器侧没有限位检查，必须在这里夹紧。
   # 取 SDK build_robot_model.cpp 的腰部限位（比 URDF 各窄约 3°）。

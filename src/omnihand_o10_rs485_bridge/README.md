@@ -59,6 +59,14 @@ ros2 launch omnihand_o10_rs485_bridge omnihand_o10_rs485_bridge.launch.py \
 
 ## ROS2 接口
 
+桥接启动后只做 SDK 初始化和反馈轮询，不再自动执行张开或抓握。独立运行且没有控制授权或就绪心跳时，手部保持只读。以下三个状态同时允许控制后，只接收新目标。
+
+- `/control/hardware/enabled` 收到 `true` 后使能，收到 `false` 立即清除目标。
+- `/status/hardware/ready` 须持续为 `true`。收到 `false` 或超过 0.5 秒没有心跳，清除目标。
+- `/control/emergency_stop` 收到 `true` 后锁存急停并撤销使能。恢复需要解除急停、重新使能和新的有效目标。解除和使能消息可按任意顺序到达。
+
+标准模式下左右手独立计时。每只手在 0.5 秒内未收到完整目标，或收到残缺、重复、非有限、全零占位等无效目标时，停止位置下发并继续轮询反馈。此行为不会主动张开手指，也不保证电机断电。可选 VR 直控保留原来的扳机超时回张逻辑，但急停、撤销使能或丢失就绪时禁止位置下发。
+
 | 类型 | 话题 | 说明 |
 |------|------|------|
 | 订阅 | `/action/left_hand/joint_states` | 左手 10 个物理手指关节连续目标（rad）+ 可选 `gripper_bin`（`0` 张开 / `1` 闭合） |
@@ -85,6 +93,8 @@ ros2 launch omnihand_o10_rs485_bridge omnihand_o10_rs485_bridge.launch.py \
 | `hand_joint_state_rate_hz` | `30.0` | 实际手指关节状态发布频率（Hz） |
 | `hand_trigger_topic` | `/observation/hands/triggers` | 标准 `geometry_msgs/msg/PoseArray` 中指扳机话题 |
 | `ignore_placeholder_finger_cmd` | `true` | 是否忽略全零占位手指指令（检查时自动跳过 `gripper_bin`） |
+| `joint_command_timeout_sec` | `0.5` | 标准 JointState 模式下单手目标有效期，单位为秒 |
+| `hardware_ready_timeout_sec` | `0.5` | 硬件就绪心跳有效期，单位为秒 |
 | `enable_vr_trigger_control` | `false` | 启用 VR 中指（握把）扳机线性控制；启用后屏蔽标准手指命令 |
 | `vr_data_topic` | `/control/vr/io_data` | `io_msgs2/msg/VrData` 输入话题，仅启用扳机直控时订阅 |
 | `vr_close_time_sec` | `0.6` | 从张开到握拳的最短线性过渡时间 |

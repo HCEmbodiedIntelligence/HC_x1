@@ -14,7 +14,8 @@ joint_acc_ratio: 100
 control_rate_hz: 100
 reset_interpolation_steps: 1200
 reset_interpolation_ms: 10
-auto_home_on_start: false
+auto_home_on_start: true
+arm_home_tolerance_deg: 2.0
 
 # SDK Arm A = 左臂, Arm B = 右臂
 left_arm:

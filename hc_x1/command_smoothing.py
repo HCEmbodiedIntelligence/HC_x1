@@ -122,6 +122,17 @@ class JointTrajectorySmoother:
         self.positions.clear()
         self.velocities.clear()
 
+    def retain(self, names: Sequence[str]) -> None:
+        """Forget masked joints even if two commands arrive between ticks."""
+        for name in self.positions.keys() - set(names):
+            del self.positions[name]
+            del self.velocities[name]
+
+    def hold(self) -> None:
+        """Freeze at the last generated output and restart from zero speed."""
+        for name in self.velocities:
+            self.velocities[name] = 0.0
+
     def divergent_joints(
         self,
         names: Sequence[str],
@@ -156,17 +167,14 @@ class JointTrajectorySmoother:
         targets: Sequence[float],
         feedback: Mapping[str, float] | None = None,
     ) -> list[float]:
-        values = self._validated_targets(names, targets)
-        feedback = feedback or {}
+        """Seed from measured positions, or explicit initial values in offline use."""
         self.clear()
-        output = []
-        for name, target in zip(names, values):
-            source = feedback.get(name, target)
-            position = float(source) if math.isfinite(float(source)) else target
-            self.positions[name] = position
-            self.velocities[name] = 0.0
-            output.append(position)
-        return output
+        values = self._validated_targets(names, targets)
+        if feedback is not None:
+            values = self._feedback_positions(names, feedback)
+        self.positions.update(zip(names, values))
+        self.velocities.update(dict.fromkeys(names, 0.0))
+        return values
 
     def step(
         self,
@@ -178,18 +186,21 @@ class JointTrajectorySmoother:
         values = self._validated_targets(names, targets)
         if not math.isfinite(dt) or dt <= 0.0:
             raise ValueError("joint smoothing dt must be finite and positive")
-        feedback = feedback or {}
+        # Validate all seeds before advancing even one axis. No target value
+        # may initialize a newly added joint when its measurement is absent.
+        if feedback is not None:
+            measured = self._feedback_positions(names, feedback)
+            for name, position in zip(names, measured):
+                if name not in self.positions:
+                    self.positions[name] = position
+                    self.velocities[name] = 0.0
+        elif any(name not in self.positions for name in names):
+            raise ValueError("new joints require position feedback")
         positions: list[float] = []
         velocities: list[float] = []
         limits = self.limits
 
         for name, target in zip(names, values):
-            if name not in self.positions:
-                source = feedback.get(name, target)
-                position = float(source) if math.isfinite(float(source)) else target
-                self.positions[name] = position
-                self.velocities[name] = 0.0
-
             position = self.positions[name]
             velocity = self.velocities[name]
             error = target - position
@@ -227,11 +238,17 @@ class JointTrajectorySmoother:
             positions.append(position)
             velocities.append(velocity)
 
-        active_names = set(names)
-        for stale_name in set(self.positions) - active_names:
-            self.positions.pop(stale_name, None)
-            self.velocities.pop(stale_name, None)
+        self.retain(names)
         return positions, velocities
+
+    @staticmethod
+    def _feedback_positions(
+        names: Sequence[str], feedback: Mapping[str, float]
+    ) -> list[float]:
+        values = [float(feedback.get(name, math.nan)) for name in names]
+        if not all(math.isfinite(value) for value in values):
+            raise ValueError("each joint requires finite position feedback")
+        return values
 
     @staticmethod
     def _validated_targets(

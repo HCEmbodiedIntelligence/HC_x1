@@ -56,6 +56,7 @@ ENABLE_WAIST=true
 WAIST_CONTROL=true
 ENABLE_CHASSIS=true
 CHASSIS_CONTROL=true
+ENABLE_HANDS=true
 ENABLE_CAMERA=true
 ENABLE_HEAD_CAMERA=true
 ENABLE_WRIST_CAMERAS=true
@@ -89,9 +90,8 @@ for arg in "$@"; do
     head_camera:=*) ENABLE_HEAD_CAMERA="$(_parse_bool "${arg#*=}")" || { err "无效参数: ${arg}"; exit 2; } ;;
     --no-wrist-cameras|--no-wrist_cameras) ENABLE_WRIST_CAMERAS=false ;;
     wrist_cameras:=*) ENABLE_WRIST_CAMERAS="$(_parse_bool "${arg#*=}")" || { err "无效参数: ${arg}"; exit 2; } ;;
-    --no-hands|hands:=*)
-      # Accepted for X1 CLI parity; X1L hands are handled separately when enabled.
-      ;;
+    --no-hands) ENABLE_HANDS=false ;;
+    hands:=*) ENABLE_HANDS="$(_parse_bool "${arg#*=}")" || { err "无效参数: ${arg}"; exit 2; } ;;
     --no-d405|d405:=*)
       # Accepted for X1 CLI parity.
       ;;
@@ -101,12 +101,51 @@ for arg in "$@"; do
   esac
 done
 
+if [[ "${ENABLE_HANDS}" == true ]] && pgrep -f "omnihand_o10_rs485_bridge_node|run_omnihand_rs485.sh" >/dev/null 2>&1; then
+  err "检测到旧灵巧手驱动 (omnihand_o10_rs485_bridge_node) 仍在运行；请先停止旧进程，避免串口冲突或 FastDDS 配置不一致。"
+  exit 2
+fi
+
 mkdir -p "${LOG_DIR}/drivers"
-export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}"
+export HC_X1L_CAMERA_DOMAIN_ID="${HC_X1L_CAMERA_DOMAIN_ID:-21}"
+export HC_X1L_CYCLONEDDS_URI="${HC_X1L_CYCLONEDDS_URI:-file://${PROJECT_ROOT}/src/hc_tj/hc_tj_camera_bridge/config/cyclonedds_domain21.xml}"
+
+# 主控域默认固定为 Domain 0 + FastDDS，防止 ~/.bashrc 注入的相机域 CycloneDDS 环境污染主控节点。
+# 如需显式覆盖主控域或 RMW，请使用 HC_X1_ROS_DOMAIN_ID / HC_X1_RMW_IMPLEMENTATION。
+if [[ -n "${HC_X1_ROS_DOMAIN_ID:-}" ]]; then
+  export ROS_DOMAIN_ID="${HC_X1_ROS_DOMAIN_ID}"
+else
+  if [[ -n "${ROS_DOMAIN_ID:-}" && "${ROS_DOMAIN_ID}" != "0" ]]; then
+    log "忽略当前 Shell 继承的 ROS_DOMAIN_ID=${ROS_DOMAIN_ID}，主控域固定为 0（如需覆盖请设置 HC_X1_ROS_DOMAIN_ID）"
+  fi
+  export ROS_DOMAIN_ID=0
+fi
 export ROS_LOCALHOST_ONLY="${ROS_LOCALHOST_ONLY:-0}"
-export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}"
+
+if [[ -n "${HC_X1_RMW_IMPLEMENTATION:-}" ]]; then
+  export RMW_IMPLEMENTATION="${HC_X1_RMW_IMPLEMENTATION}"
+else
+  if [[ -n "${RMW_IMPLEMENTATION:-}" && "${RMW_IMPLEMENTATION}" != "rmw_fastrtps_cpp" ]]; then
+    log "忽略当前 Shell 继承的 RMW_IMPLEMENTATION=${RMW_IMPLEMENTATION}，主控域固定为 rmw_fastrtps_cpp（如需覆盖请设置 HC_X1_RMW_IMPLEMENTATION）"
+  fi
+  export RMW_IMPLEMENTATION="rmw_fastrtps_cpp"
+fi
+
+if [[ "${RMW_IMPLEMENTATION}" != "rmw_cyclonedds_cpp" ]]; then
+  unset CYCLONEDDS_URI
+fi
+
+if [[ "${ENABLE_CAMERA}" == true && "${ROS_DOMAIN_ID}" == "${HC_X1L_CAMERA_DOMAIN_ID}" ]]; then
+  err "主控域 ROS_DOMAIN_ID (${ROS_DOMAIN_ID}) 不能与相机域 HC_X1L_CAMERA_DOMAIN_ID (${HC_X1L_CAMERA_DOMAIN_ID}) 相同；请更换 HC_X1_ROS_DOMAIN_ID 或关闭相机 (--no-camera)。"
+  exit 2
+fi
 
 DEFAULT_SHM_PROFILE="${HOME}/shm_profile.xml"
+if [[ -z "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" && -n "${FASTDDS_DEFAULT_PROFILES_FILE:-}" ]]; then
+  export FASTRTPS_DEFAULT_PROFILES_FILE="${FASTDDS_DEFAULT_PROFILES_FILE}"
+elif [[ -z "${FASTDDS_DEFAULT_PROFILES_FILE:-}" && -n "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" ]]; then
+  export FASTDDS_DEFAULT_PROFILES_FILE="${FASTRTPS_DEFAULT_PROFILES_FILE}"
+fi
 if [[ -z "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" && -f "${DEFAULT_SHM_PROFILE}" ]]; then
   export FASTRTPS_DEFAULT_PROFILES_FILE="${DEFAULT_SHM_PROFILE}"
 fi
@@ -118,13 +157,19 @@ export PYTHONUNBUFFERED=1
 export PYTHONPATH="${PROJECT_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
 export MARVIN_SDK_PATH="${MARVIN_SDK_PATH:-${PROJECT_ROOT}/vendor/marvin}"
 export MARVIN_CONTRL_SDK_SUBDIR="${MARVIN_CONTRL_SDK_SUBDIR:-contrlSDK100343}"
-export HC_X1L_CAMERA_DOMAIN_ID="${HC_X1L_CAMERA_DOMAIN_ID:-21}"
-export HC_X1L_CYCLONEDDS_URI="${HC_X1L_CYCLONEDDS_URI:-file://${PROJECT_ROOT}/src/hc_tj/hc_tj_camera_bridge/config/cyclonedds_domain21.xml}"
+export OMNIHAND_SDK_ROOT="${OMNIHAND_SDK_ROOT:-${PROJECT_ROOT}/vendor/omnihand}"
 
 set +u
 source /opt/ros/humble/setup.bash
 source "${PROJECT_ROOT}/install/setup.bash"
 set -u
+
+if [[ "${ENABLE_HANDS}" == true ]]; then
+  log "在前台完成 OmniHand UART 权限与 pinmux 检查..."
+  bash "${PROJECT_ROOT}/src/omnihand_o10_rs485_bridge/run_omnihand_rs485.sh" \
+    --prepare-only
+  export RS485_HAND_SKIP_UART_CONFIG=true
+fi
 
 HARDWARE_CFG="${PROJECT_ROOT}/install/hc_tj_marvin_bridge_cpp/share/hc_tj_marvin_bridge_cpp/config/hardware_x1l.yaml"
 CAMERA_CFG="${PROJECT_ROOT}/install/hc_tj_camera_bridge/share/hc_tj_camera_bridge/config/cameras_x1l.yaml"
@@ -155,6 +200,14 @@ if [[ "${ENABLE_CHASSIS}" == true ]]; then
   setsid bash "${PROJECT_ROOT}/src/hc_tj/run_chassis_bridge.sh" \
     "control:=${CHASSIS_CONTROL}" \
     >"${LOG_DIR}/drivers/chassis.log" 2>&1 &
+  PIDS+=("$!")
+fi
+
+if [[ "${ENABLE_HANDS}" == true ]]; then
+  log "启动 X1L 双手 OmniHand RS485 桥接 (Domain ${ROS_DOMAIN_ID}, DDS=${FASTRTPS_DEFAULT_PROFILES_FILE:-default})..."
+  setsid bash "${PROJECT_ROOT}/src/omnihand_o10_rs485_bridge/run_omnihand_rs485.sh" \
+    --skip-uart-config \
+    >"${LOG_DIR}/drivers/hands.log" 2>&1 &
   PIDS+=("$!")
 fi
 
@@ -226,7 +279,8 @@ if [[ "${ENABLE_CAMERA}" == true ]]; then
     (
       set +u
       source /opt/ros/humble/setup.bash
-      [[ -f /home/niic/Projects/ROS2_WS/install/setup.bash ]] && source /home/niic/Projects/ROS2_WS/install/setup.bash
+      CAMERA_WS_SETUP="${HC_X1L_CAMERA_WS:-${HOME}/Projects/ROS2_WS}/install/setup.bash"
+      [[ -f "${CAMERA_WS_SETUP}" ]] && source "${CAMERA_WS_SETUP}"
       source "$1/install/setup.bash"
       set -u
       export ROS_DOMAIN_ID="$2"
@@ -239,11 +293,15 @@ if [[ "${ENABLE_CAMERA}" == true ]]; then
     ) | (
       set +u
       source /opt/ros/humble/setup.bash
-      [[ -f /home/niic/Projects/ROS2_WS/install/setup.bash ]] && source /home/niic/Projects/ROS2_WS/install/setup.bash
+      CAMERA_WS_SETUP="${HC_X1L_CAMERA_WS:-${HOME}/Projects/ROS2_WS}/install/setup.bash"
+      [[ -f "${CAMERA_WS_SETUP}" ]] && source "${CAMERA_WS_SETUP}"
       source "$1/install/setup.bash"
       set -u
       export ROS_DOMAIN_ID="$4"
       export RMW_IMPLEMENTATION="$5"
+      if [[ "$5" != "rmw_cyclonedds_cpp" ]]; then
+        unset CYCLONEDDS_URI
+      fi
       if [[ -n "$6" && -f "$6" ]]; then
         export FASTRTPS_DEFAULT_PROFILES_FILE="$6"
         export FASTDDS_DEFAULT_PROFILES_FILE="$6"

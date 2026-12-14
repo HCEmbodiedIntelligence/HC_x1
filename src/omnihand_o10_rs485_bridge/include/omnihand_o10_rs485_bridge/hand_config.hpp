@@ -158,31 +158,17 @@ inline bool updateFingerDirectionsFromJointState(
     }
   }
 
-  bool has_physical_finger = false;
-  for (const auto &mapping : finger_range) {
-    for (const auto &name : mapping.joint_names) {
-      if (joint_dic.find(name) != joint_dic.end()) {
-        has_physical_finger = true;
-        break;
-      }
-    }
-    if (has_physical_finger) {
-      break;
-    }
-  }
-  if (!has_physical_finger) {
-    return false;
-  }
-
   std::vector<double> next_directions;
   next_directions.reserve(finger_range.size());
   for (const auto &mapping : finger_range) {
     double sum = 0.0;
     for (const auto &name : mapping.joint_names) {
       const auto it = joint_dic.find(name);
-      if (it != joint_dic.end()) {
-        sum += it->second;
+      if (it == joint_dic.end()) {
+        // A missing physical joint must not turn into a zero-radian target.
+        return false;
       }
+      sum += it->second;
     }
     const double in_span = mapping.input_range.second - mapping.input_range.first;
     double t = 0.0;

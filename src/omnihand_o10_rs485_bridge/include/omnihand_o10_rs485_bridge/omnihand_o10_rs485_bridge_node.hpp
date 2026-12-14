@@ -14,6 +14,7 @@
 #include "omnihand/omnihand_2025.h"
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/joint_state.hpp"
+#include "std_msgs/msg/bool.hpp"
 #include "std_msgs/msg/float64_multi_array.hpp"
 
 namespace omnihand_o10_rs485_bridge {
@@ -23,9 +24,7 @@ struct HandController {
   std::vector<FingerMapping> finger_range;
   std::vector<double> finger_directions;
   HandFeedbackState feedback;
-  int init_step{0};
-  rclcpp::Time last_init_time;
-  bool init_done{false};
+  std::chrono::steady_clock::time_point last_joint_command{};
   bool enabled{false};
   double vr_closure{0.0};
   double vr_target_closure{0.0};
@@ -41,10 +40,12 @@ class OmniHandO10Rs485BridgeNode : public rclcpp::Node {
   bool initHand(HandController &ctrl, agilink::omnihand::HandType hand_type,
                 const std::string &port, const char *name);
   void onControlTimer();
-  void onInitTimer();
+  bool ready(std::chrono::steady_clock::time_point now) const;
+  bool canControl() const;
+  void clearTargets();
+  void onJointCommand(HandController &ctrl, const sensor_msgs::msg::JointState &msg);
   void onVibrationTimer();
   void onHandJointStateTimer();
-  bool stepInitGrasp(HandController &ctrl, const char *name, bool is_left);
   void sendPositions(HandController &ctrl);
   void readPositions(HandController &ctrl);
   void collectTactileData(HandController &ctrl, std::vector<double> &data,
@@ -56,6 +57,12 @@ class OmniHandO10Rs485BridgeNode : public rclcpp::Node {
 
   HandController right_;
   HandController left_;
+  bool hardware_enabled_{false};
+  bool hardware_ready_{false};
+  bool emergency_stopped_{false};
+  double joint_command_timeout_sec_{0.5};
+  double hardware_ready_timeout_sec_{0.5};
+  std::chrono::steady_clock::time_point last_ready_time_{};
 
   std::string left_uart_port_;
   std::string right_uart_port_;
@@ -86,12 +93,14 @@ class OmniHandO10Rs485BridgeNode : public rclcpp::Node {
 
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr right_sub_;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr left_sub_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr ready_sub_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr enable_sub_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr stop_sub_;
   rclcpp::Subscription<io_msgs2::msg::VrData>::SharedPtr vr_data_sub_;
   rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr vibration_pub_;
   rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr hand_joint_state_pub_;
   rclcpp::Publisher<geometry_msgs::msg::PoseArray>::SharedPtr hand_trigger_pub_;
   rclcpp::TimerBase::SharedPtr control_timer_;
-  rclcpp::TimerBase::SharedPtr init_timer_;
   rclcpp::TimerBase::SharedPtr vibration_timer_;
   rclcpp::TimerBase::SharedPtr hand_joint_state_timer_;
 

@@ -34,6 +34,7 @@ public:
     output_frame_id_ = declare_parameter<std::string>("output_frame_id", "");
     normalize_stamp_ = declare_parameter<bool>("normalize_stamp", true);
     sync_clock_key_ = declare_parameter<std::string>("sync_clock_key", "");
+    sync_clock_leader_ = declare_parameter<bool>("sync_clock_leader", true);
 
     // Color is a live sensor stream.  Always prefer the newest frame and do
     // not block the camera path when a subscriber cannot keep up.
@@ -118,96 +119,127 @@ private:
       return rclcpp::Time(now_ns, RCL_SYSTEM_TIME);
     }
 
+    constexpr int64_t kTargetLeadNs = 10000000LL;       // 10 ms behind compressor wall clock
+    constexpr int64_t kFutureTriggerNs = 8000000LL;     // recalibrate when within 2 ms of now_ns
+    constexpr int64_t kLagTriggerNs = -25000000LL;      // recalibrate when > 35 ms behind now_ns
+    constexpr int64_t kMaxStepNs = 15000000LL;          // <= 15 ms per step keeps 30 Hz monotonic
+    constexpr int64_t kSwitchLookaheadNs = 50000000LL;  // +50 ms raw horizon so color & depth switch together
+    constexpr int64_t kHardResetNs = 5000000000LL;      // 5 s camera driver restart threshold
+
     const int64_t q_raw_ns = ((raw_ns + 500000LL) / 1000000LL) * 1000000LL;
     const std::string path = "/dev/shm/hc_cam_clock_" + sync_clock_key_ + ".offset";
 
-    auto try_read_valid = [&](int64_t max_drift_ns, int64_t & out_offset) -> bool {
+    auto select_offset = [&](int64_t q_raw, int64_t curr, int64_t sw, int64_t prev) -> int64_t {
+      return (sw > 0 && q_raw < sw) ? prev : curr;
+    };
+
+    auto read_record = [&](int64_t & out_curr, int64_t & out_sw, int64_t & out_prev) -> bool {
       FILE * fp = std::fopen(path.c_str(), "r");
       if (!fp) {
         return false;
       }
-      long long file_offset = 0;
-      long long created_ns = 0;
-      const int n = std::fscanf(fp, "%lld %lld", &file_offset, &created_ns);
+      long long c = 0, s = 0, p = 0, u = 0;
+      const int n = std::fscanf(fp, "%lld %lld %lld %lld", &c, &s, &p, &u);
       std::fclose(fp);
-      if (n != 2) {
+      if (n != 4) {
         return false;
       }
-      if (std::llabs(now_ns - static_cast<int64_t>(created_ns)) > 3600000000000LL) {
+      const int64_t sel = select_offset(
+        q_raw_ns, static_cast<int64_t>(c), static_cast<int64_t>(s), static_cast<int64_t>(p));
+      if (std::llabs((sel + q_raw_ns) - now_ns) > kHardResetNs) {
         return false;
       }
-      const int64_t mapped = static_cast<int64_t>(file_offset) + q_raw_ns;
-      if (std::llabs(mapped - now_ns) > max_drift_ns) {
-        return false;
-      }
-      out_offset = static_cast<int64_t>(file_offset);
+      out_curr = static_cast<int64_t>(c);
+      out_sw = static_cast<int64_t>(s);
+      out_prev = static_cast<int64_t>(p);
       return true;
     };
 
-    auto write_replace = [&](int64_t new_offset) {
+    auto write_record = [&](int64_t curr, int64_t sw, int64_t prev) {
       const std::string tmp = path + ".tmp." + std::to_string(static_cast<long long>(::getpid()));
       FILE * fp = std::fopen(tmp.c_str(), "w");
       if (fp) {
-        std::fprintf(fp, "%lld %lld\n",
-                     static_cast<long long>(new_offset),
-                     static_cast<long long>(now_ns));
+        std::fprintf(
+          fp, "%lld %lld %lld %lld\n",
+          static_cast<long long>(curr),
+          static_cast<long long>(sw),
+          static_cast<long long>(prev),
+          static_cast<long long>(now_ns));
         std::fclose(fp);
         std::rename(tmp.c_str(), path.c_str());
       }
     };
 
-    if (offset_initialized_) {
-      if (std::llabs((clock_offset_ns_ + q_raw_ns) - now_ns) <= 5000000000LL) {
-        const int64_t mapped_ns = clock_offset_ns_ + q_raw_ns;
-        builtin_interfaces::msg::Time out_stamp;
-        out_stamp.sec = static_cast<int32_t>(mapped_ns / 1000000000LL);
-        out_stamp.nanosec = static_cast<uint32_t>(mapped_ns % 1000000000LL);
-        return out_stamp;
-      }
-      int64_t disk_offset = 0;
-      if (try_read_valid(2000000000LL, disk_offset)) {
-        clock_offset_ns_ = disk_offset;
+    if (sync_clock_leader_) {
+      if (!offset_initialized_) {
+        int64_t c = 0, s = 0, p = 0;
+        if (read_record(c, s, p)) {
+          curr_offset_ns_ = c;
+          switch_q_raw_ns_ = s;
+          prev_offset_ns_ = p;
+        } else {
+          curr_offset_ns_ = (now_ns - kTargetLeadNs) - q_raw_ns;
+          prev_offset_ns_ = curr_offset_ns_;
+          switch_q_raw_ns_ = 0;
+          write_record(curr_offset_ns_, switch_q_raw_ns_, prev_offset_ns_);
+        }
+        offset_initialized_ = true;
       } else {
-        clock_offset_ns_ = now_ns - q_raw_ns;
-        write_replace(clock_offset_ns_);
+        const int64_t active_offset = select_offset(
+          q_raw_ns, curr_offset_ns_, switch_q_raw_ns_, prev_offset_ns_);
+        const int64_t mapped = active_offset + q_raw_ns;
+        if (std::llabs(mapped - now_ns) > kHardResetNs) {
+          curr_offset_ns_ = (now_ns - kTargetLeadNs) - q_raw_ns;
+          prev_offset_ns_ = curr_offset_ns_;
+          switch_q_raw_ns_ = 0;
+          write_record(curr_offset_ns_, switch_q_raw_ns_, prev_offset_ns_);
+        } else if (switch_q_raw_ns_ == 0 || q_raw_ns >= switch_q_raw_ns_) {
+          const int64_t err_ns = mapped - (now_ns - kTargetLeadNs);
+          if (err_ns > kFutureTriggerNs || err_ns < kLagTriggerNs) {
+            const int64_t step = std::clamp(-err_ns, -kMaxStepNs, kMaxStepNs);
+            prev_offset_ns_ = curr_offset_ns_;
+            curr_offset_ns_ = curr_offset_ns_ + step;
+            switch_q_raw_ns_ = q_raw_ns + kSwitchLookaheadNs;
+            write_record(curr_offset_ns_, switch_q_raw_ns_, prev_offset_ns_);
+          }
+        }
       }
     } else {
-      const int64_t candidate_offset = now_ns - q_raw_ns;
-      const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0644);
-      if (fd >= 0) {
-        char buf[128];
-        const int len = std::snprintf(
-          buf, sizeof(buf), "%lld %lld\n",
-          static_cast<long long>(candidate_offset),
-          static_cast<long long>(now_ns));
-        if (len > 0) {
-          const ssize_t ignored = ::write(fd, buf, static_cast<size_t>(len));
-          (void)ignored;
-        }
-        ::close(fd);
-        clock_offset_ns_ = candidate_offset;
+      int64_t c = 0, s = 0, p = 0;
+      if (read_record(c, s, p)) {
+        curr_offset_ns_ = c;
+        switch_q_raw_ns_ = s;
+        prev_offset_ns_ = p;
         offset_initialized_ = true;
       } else {
-        int64_t disk_offset = 0;
-        bool loaded = false;
-        for (int attempt = 0; attempt < 10; ++attempt) {
-          if (try_read_valid(5000000000LL, disk_offset)) {
-            loaded = true;
-            break;
+        const int64_t active_offset = select_offset(
+          q_raw_ns, curr_offset_ns_, switch_q_raw_ns_, prev_offset_ns_);
+        if (!offset_initialized_ || std::llabs((active_offset + q_raw_ns) - now_ns) > kHardResetNs) {
+          bool loaded = false;
+          for (int attempt = 0; attempt < 10; ++attempt) {
+            if (read_record(c, s, p)) {
+              curr_offset_ns_ = c;
+              switch_q_raw_ns_ = s;
+              prev_offset_ns_ = p;
+              loaded = true;
+              break;
+            }
+            ::usleep(5000);
           }
-          ::usleep(5000);
+          if (!loaded) {
+            curr_offset_ns_ = (now_ns - kTargetLeadNs) - q_raw_ns;
+            prev_offset_ns_ = curr_offset_ns_;
+            switch_q_raw_ns_ = 0;
+            write_record(curr_offset_ns_, switch_q_raw_ns_, prev_offset_ns_);
+          }
+          offset_initialized_ = true;
         }
-        if (loaded) {
-          clock_offset_ns_ = disk_offset;
-        } else {
-          clock_offset_ns_ = candidate_offset;
-          write_replace(clock_offset_ns_);
-        }
-        offset_initialized_ = true;
       }
     }
 
-    const int64_t mapped_ns = clock_offset_ns_ + q_raw_ns;
+    const int64_t active_offset = select_offset(
+      q_raw_ns, curr_offset_ns_, switch_q_raw_ns_, prev_offset_ns_);
+    const int64_t mapped_ns = active_offset + q_raw_ns;
     builtin_interfaces::msg::Time out_stamp;
     out_stamp.sec = static_cast<int32_t>(mapped_ns / 1000000000LL);
     out_stamp.nanosec = static_cast<uint32_t>(mapped_ns % 1000000000LL);
@@ -215,8 +247,11 @@ private:
   }
 
   std::string sync_clock_key_;
+  bool sync_clock_leader_{false};
   bool offset_initialized_{false};
-  int64_t clock_offset_ns_{0};
+  int64_t curr_offset_ns_{0};
+  int64_t prev_offset_ns_{0};
+  int64_t switch_q_raw_ns_{0};
   rclcpp::Clock system_clock_{RCL_SYSTEM_TIME};
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr subscription_;
   rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr publisher_;

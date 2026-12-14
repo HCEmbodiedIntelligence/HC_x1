@@ -13,7 +13,7 @@ import time
 FAILURES = (
     '控制模式验证失败', '控制模式反馈验证失败', '控制模式指令提交失败',
     'Marvin 机器人连接失败', '无法连接到 Marvin 控制器',
-    'Marvin UDP 数据通道未就绪', '运动学初始化失败', '无法加载运动学配置',
+    'Marvin 启动反馈异常', '禁止自动回零', 'Marvin UDP 数据通道未就绪', '运动学初始化失败', '无法加载运动学配置',
     '运动学参数初始化失败', '腰部回零超时',
 )
 
@@ -183,7 +183,7 @@ def main(argv=None):
     config_path = args.hardware_config or (Path(get_package_share_directory('hc_tj_marvin_bridge_cpp')) / 'config/hardware_x1l.yaml')
     config = yaml.safe_load(config_path.read_text())
     readiness = Readiness(expected_joints(config, args.launch_arg))
-    require_home = bool(config.get('auto_home_on_start', True) and
+    require_home = bool(config.get('auto_home_on_start', False) and
                         controls_motion(config, args.launch_arg))
     rclpy.init(args=[])
     node = rclpy.create_node('hc_x1_startup_check')
