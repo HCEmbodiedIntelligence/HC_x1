@@ -83,6 +83,8 @@ class StartupCheckTests(unittest.TestCase):
         self.assertFalse(inspect_log('[node]: 腰部回零完成')[1])
         self.assertTrue(inspect_log('[node]: 回零完成')[1])
         self.assertTrue(inspect_log('[node]: 回零完成（双臂未连接，仅腰部）')[1])
+        self.assertTrue(inspect_log('[node]: 回零完成: A(ERR=0, State=3, max_err=0.46°), B(ERR=0, State=3, max_err=0.42°)')[1])
+        self.assertFalse(inspect_log('[node]: 回零已中止: A(ERR=6, State=100, max_err=10.0°), B(ERR=0, State=3, max_err=0.42°)')[1])
 
     def test_timeout_never_announces_success(self):
         with tempfile.TemporaryDirectory() as tmp:

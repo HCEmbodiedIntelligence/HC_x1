@@ -22,7 +22,7 @@ def inspect_log(text):
     """Return original error lines and whether the whole startup home completed."""
     lines = text.splitlines()
     errors = [line for line in lines if any(value in line for value in FAILURES)]
-    completed = any(re.search(r'(?:^|:\s*)回零完成(?:（[^\n]*）)?\s*$', line) for line in lines)
+    completed = any(re.search(r'(?:^|:\s*)回零完成(?:（[^\n]*）|:\s*[^\n]*)?\s*$', line) for line in lines)
     return errors, completed
 
 
