@@ -354,6 +354,12 @@ void HcTjMarvinBridgeNode::load_config(const std::string& config_path) {
       arm_home_tolerance_deg_ > 10.0) {
     throw std::runtime_error("arm_home_tolerance_deg 必须在 (0, 10] 度范围内");
   }
+  arm_home_velocity_deg_s_ =
+      root["arm_home_velocity_deg_s"] ? root["arm_home_velocity_deg_s"].as<double>() : 12.0;
+  if (!std::isfinite(arm_home_velocity_deg_s_) || arm_home_velocity_deg_s_ <= 0.0 ||
+      arm_home_velocity_deg_s_ > 120.0) {
+    throw std::runtime_error("arm_home_velocity_deg_s 必须在 (0, 120] deg/s 范围内");
+  }
   if (reset_interpolation_ms_ <= 0 || reset_interpolation_steps_ <= 0) {
     throw std::runtime_error("回零插值周期和步数必须为正");
   }
@@ -1487,13 +1493,15 @@ void HcTjMarvinBridgeNode::step_home(
       }
     }
     home_step_ = 0;
-    // 保留各机型的最小插值步数，并限制为每秒不超过 12 度。
+    // 保留各机型的最小插值步数，并按配置的关节回零速度上限计算所需步数。
     home_steps_ = (control[0] || control[1])
         ? std::max(reset_interpolation_steps_, static_cast<int>(
-              std::ceil(travel * 1000. / (12. * reset_interpolation_ms_)))) : 0;
+              std::ceil(travel * 1000. / (arm_home_velocity_deg_s_ * reset_interpolation_ms_))))
+        : 0;
     waist_done_ = !waist_control_enabled_;
     home_started_ = true;
-    RCLCPP_INFO(this->get_logger(), "开始显式回零，双臂插值 %d 步", home_steps_);
+    RCLCPP_INFO(this->get_logger(), "开始显式回零，双臂插值 %d 步 (限速 %.1f deg/s)",
+                home_steps_, arm_home_velocity_deg_s_);
   }
   if (waist_control_enabled_) {
     bool reached = true;

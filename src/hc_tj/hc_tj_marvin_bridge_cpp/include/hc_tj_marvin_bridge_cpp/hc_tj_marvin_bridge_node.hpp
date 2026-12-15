@@ -122,6 +122,7 @@ class HcTjMarvinBridgeNode : public rclcpp::Node {
   int reset_interpolation_steps_{100};
   int reset_interpolation_ms_{5};
   double arm_home_tolerance_deg_{2.0};
+  double arm_home_velocity_deg_s_{12.0};
   bool connect_arms_{true};
   bool left_arm_control_enabled_{true};
   bool right_arm_control_enabled_{true};
