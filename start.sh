@@ -233,29 +233,58 @@ NORMALIZED_ARGS=(
 log "ROS_DOMAIN_ID=${ROS_DOMAIN_ID}, RMW=${RMW_IMPLEMENTATION}, MARVIN_SDK=${MARVIN_CONTRL_SDK_SUBDIR}"
 log "日志目录: ${LOG_DIR}"
 
-# 12 核四分区 CPU 隔离策略（X1L: CPU 0 中断/OS, CPU 1-3 isolcpus 硬实时专属单线程, CPU 4-5 控制支撑, CPU 6-11 相机编码与录制围栏）
+# 12 核分区 CPU 隔离策略：统一从共享 cpu_topology.env / common_env.sh 加载（消除多处重复配置）
 SUPPORT_TASKSET=()
 MEDIA_TASKSET=()
-if command -v taskset >/dev/null 2>&1 && [[ "$(nproc --all 2>/dev/null || echo 1)" -ge 12 ]]; then
-  if pgrep -f "[j]oint_driver_redis" >/dev/null 2>&1; then
-    # X1L 实机 CPU 1 已由 1 kHz EtherCAT 主站线程 ecat_task (SCHED_FIFO 90) 独占，
-    # 将 Marvin 100 Hz 实时主线程独立置于零中断 CPU 4，控制支撑线程置于 CPU 5。
-    DEFAULT_MARVIN_CPU="4"
-    DEFAULT_SUPPORT_CPUS="5"
-  else
-    DEFAULT_MARVIN_CPU="1"
-    DEFAULT_SUPPORT_CPUS="4-5"
+_SHARED_COMMON_ENV=""
+for _cand_env in \
+  "${PROJECT_ROOT}/../HC-teleop-robotic/tools/runtime/common_env.sh" \
+  "/home/niic/HC-teleop-robotic/tools/runtime/common_env.sh"; do
+  if [[ -f "${_cand_env}" ]]; then
+    _SHARED_COMMON_ENV="${_cand_env}"
+    break
   fi
-  HC_X1_SUPPORT_CPUS="${HC_X1_SUPPORT_CPUS:-${DEFAULT_SUPPORT_CPUS}}"
-  HC_X1_MEDIA_CPUS="${HC_X1_MEDIA_CPUS:-8-11}"
+done
+
+if [[ -n "${_SHARED_COMMON_ENV}" ]]; then
+  # shellcheck disable=SC1090
+  source "${_SHARED_COMMON_ENV}"
+  hc_load_cpu_topology "${PROJECT_ROOT}"
+else
+  # 独立部署兜底：直接读取主机级 /etc/hc-robot/cpu_topology.env 或 ~/.config/hc-robot/cpu_topology.env
+  for _topo_f in "${HC_CPU_TOPOLOGY_FILE:-}" "/etc/hc-robot/cpu_topology.env" "${HOME}/.config/hc-robot/cpu_topology.env"; do
+    if [[ -n "${_topo_f}" && -f "${_topo_f}" ]]; then
+      # shellcheck disable=SC1090
+      source "${_topo_f}"
+      export HC_CPU_TOPOLOGY_RESOLVED="${_topo_f}"
+      break
+    fi
+  done
+  if pgrep -f "[j]oint_driver_redis" >/dev/null 2>&1; then
+    export HC_MARVIN_RT_CPU="${HC_MARVIN_RT_CPU:-${HC_X1L_MARVIN_RT_CPU:-4}}"
+    export HC_X1_SUPPORT_CPUS="${HC_X1_SUPPORT_CPUS:-${HC_SUPPORT_CPUS:-${HC_X1L_SUPPORT_CPUS:-5-6}}}"
+  else
+    export HC_MARVIN_RT_CPU="${HC_MARVIN_RT_CPU:-${HC_STD_MARVIN_RT_CPU:-1}}"
+    export HC_X1_SUPPORT_CPUS="${HC_X1_SUPPORT_CPUS:-${HC_SUPPORT_CPUS:-${HC_STD_SUPPORT_CPUS:-4-6}}}"
+  fi
+  export HC_SUPPORT_CPUS="${HC_X1_SUPPORT_CPUS}"
+  export HC_X1_MEDIA_CPUS="${HC_X1_MEDIA_CPUS:-${HC_MEDIA_CPUS:-8-11}}"
+  export HC_X1_CAMERA_NICE="${HC_X1_CAMERA_NICE:-${HC_CAMERA_NICE:--3}}"
+  export HC_MARVIN_NICE="${HC_MARVIN_NICE:--15}"
+  if command -v taskset >/dev/null 2>&1 && [[ "$(nproc --all 2>/dev/null || echo 1)" -ge "${HC_TOPOLOGY_MIN_CORES:-12}" ]]; then
+    export HC_TOPOLOGY_ACTIVE=1
+  else
+    export HC_TOPOLOGY_ACTIVE=0
+  fi
+fi
+
+if [[ "${HC_TOPOLOGY_ACTIVE:-0}" == "1" ]]; then
   [[ "${HC_X1_SUPPORT_CPUS}" != "off" ]] && {
     SUPPORT_TASKSET=(taskset -c "${HC_X1_SUPPORT_CPUS}")
     taskset -pc "${HC_X1_SUPPORT_CPUS}" "$$" >/dev/null 2>&1 || true
   }
   [[ "${HC_X1_MEDIA_CPUS}" != "off" ]] && MEDIA_TASKSET=(taskset -c "${HC_X1_MEDIA_CPUS}")
-  export HC_SUPPORT_CPUS="${HC_X1_SUPPORT_CPUS}"
-  export HC_MARVIN_RT_CPU="${HC_MARVIN_RT_CPU:-${DEFAULT_MARVIN_CPU}}"
-  log "启用 12 核分区绑核: Marvin 100Hz 主线程->CPU ${HC_MARVIN_RT_CPU}, 驱动支撑->CPU ${HC_X1_SUPPORT_CPUS}, 相机压缩/转发->CPU ${HC_X1_MEDIA_CPUS}"
+  log "启用 12 核分区绑核 (${HC_CPU_TOPOLOGY_RESOLVED:-builtin}): Marvin 100Hz 主线程->CPU ${HC_MARVIN_RT_CPU}, 驱动支撑->CPU ${HC_X1_SUPPORT_CPUS}, 相机压缩/转发->CPU ${HC_X1_MEDIA_CPUS}"
 fi
 
 : >"${LOG_DIR}/drivers/upper_body.log"
