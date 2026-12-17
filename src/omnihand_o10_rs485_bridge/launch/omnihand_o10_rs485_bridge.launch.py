@@ -6,6 +6,11 @@ from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
+    enable_control_arg = DeclareLaunchArgument(
+        "enable_control",
+        default_value="true",
+        description="Enable RS485 motor actuation (false = readonly feedback mode)",
+    )
     vr_trigger_arg = DeclareLaunchArgument(
         "enable_vr_trigger_control",
         default_value="false",
@@ -37,6 +42,7 @@ def generate_launch_description():
         description="Maximum age of the hardware ready heartbeat in seconds",
     )
     return LaunchDescription([
+        enable_control_arg,
         vr_trigger_arg,
         vibration_feedback_arg,
         vibration_rate_arg,
@@ -55,6 +61,9 @@ def generate_launch_description():
                 "hand_device_id": 1,
                 "enable_left": True,
                 "enable_right": True,
+                "enable_control": ParameterValue(
+                    LaunchConfiguration("enable_control"), value_type=bool
+                ),
                 "enable_vibration_feedback": ParameterValue(
                     LaunchConfiguration("enable_vibration_feedback"), value_type=bool
                 ),

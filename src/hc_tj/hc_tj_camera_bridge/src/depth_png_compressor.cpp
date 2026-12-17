@@ -91,12 +91,12 @@ public:
 
     // Depth is a live sensor stream. Do not let a slow network subscriber
     // back-pressure capture/compression or queue stale frames.
-    auto output_qos = rclcpp::QoS(rclcpp::KeepLast(1))
+    auto output_qos = rclcpp::QoS(rclcpp::KeepLast(6))
       .best_effort().durability_volatile();
     publisher_ = create_publisher<sensor_msgs::msg::CompressedImage>(output_topic, output_qos);
     subscription_ = create_subscription<sensor_msgs::msg::Image>(
       input_topic,
-      rclcpp::SensorDataQoS().keep_last(1),
+      rclcpp::SensorDataQoS().keep_last(6),
       std::bind(&DepthPngCompressor::on_image, this, std::placeholders::_1));
 
     RCLCPP_INFO(

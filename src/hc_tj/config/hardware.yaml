@@ -18,6 +18,20 @@ reset_interpolation_steps: 200
 reset_interpolation_ms: 10
 auto_home_on_start: false
 
+# C++ 100Hz 实时环内置关节轨迹平滑器（直接订阅 /action/joint_states，零 Python 进程 / 零额外 DDS 跳数）
+command_smoothing:
+  enabled: true
+  input_topic: /action/joint_states
+  time_constant: 0.03
+  max_velocity: 2.5
+  max_acceleration: 12.0
+  deadband: 0.0008
+  braking_damping: 0.9
+  input_timeout: 0.15
+  input_stop_timeout: 0.35
+  feedback_resync_threshold: 0.5
+  max_input_publishers: 1
+
 # SDK Arm A = 左臂, Arm B = 右臂（与 TJ 现场接线一致）
 left_arm:
   sdk_arm: A

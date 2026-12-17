@@ -44,6 +44,7 @@ OmniHandO10Rs485BridgeNode::OmniHandO10Rs485BridgeNode()
   hand_device_id_ = static_cast<uint8_t>(declare_parameter<int>("hand_device_id", 1));
   enable_left_ = declare_parameter<bool>("enable_left", true);
   enable_right_ = declare_parameter<bool>("enable_right", true);
+  enable_control_ = declare_parameter<bool>("enable_control", true);
   enable_vibration_feedback_ =
       declare_parameter<bool>("enable_vibration_feedback", false);
   vibration_topic_ = declare_parameter<std::string>(
@@ -193,7 +194,8 @@ OmniHandO10Rs485BridgeNode::OmniHandO10Rs485BridgeNode()
   }
 
   RCLCPP_INFO(
-      get_logger(), "OmniHand O10 RS485 bridge ready (100 Hz ctrl%s%s)",
+      get_logger(), "OmniHand O10 RS485 bridge ready (100 Hz ctrl%s%s%s)",
+      enable_control_ ? "" : " [READONLY: enable_control=false]",
       enable_vibration_feedback_ ? ", vibration feedback ON"
                                  : ", vibration feedback OFF",
       enable_vr_trigger_control_ ? ", VR trigger control ON" : "");
@@ -249,7 +251,7 @@ bool OmniHandO10Rs485BridgeNode::ready(
 }
 
 bool OmniHandO10Rs485BridgeNode::canControl() const {
-  return hardware_enabled_ && !emergency_stopped_ &&
+  return enable_control_ && hardware_enabled_ && !emergency_stopped_ &&
          ready(std::chrono::steady_clock::now());
 }
 

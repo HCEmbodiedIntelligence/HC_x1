@@ -76,7 +76,7 @@ class CameraRelayReader(Node):
                     else DurabilityPolicy.TRANSIENT_LOCAL
                 ),
                 history=HistoryPolicy.KEEP_LAST,
-                depth=2 if rel == "best_effort" else 1,
+                depth=10 if rel == "best_effort" else 2,
             )
             sub = self.create_subscription(
                 msg_cls,
@@ -130,7 +130,7 @@ class CameraRelayWriter(Node):
                     else DurabilityPolicy.TRANSIENT_LOCAL
                 ),
                 history=HistoryPolicy.KEEP_LAST,
-                depth=2 if rel == "best_effort" else 1,
+                depth=10 if rel == "best_effort" else 2,
             )
             self.pubs[tid] = self.create_publisher(msg_cls, topic, qos)
         print(

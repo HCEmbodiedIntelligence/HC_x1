@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "geometry_msgs/msg/pose_array.hpp"
+#include "hc_tj_marvin_bridge_cpp/joint_trajectory_smoother.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/joint_state.hpp"
 #include "std_msgs/msg/float64_multi_array.hpp"
@@ -69,6 +70,16 @@ struct WaistConfig {
   std::vector<WaistChannelConfig> channels;
 };
 
+struct CommandSmoothingConfig {
+  bool enabled{true};
+  std::string input_topic{"/action/joint_states"};
+  SmoothingLimits limits{};
+  double input_timeout{0.15};
+  double input_stop_timeout{0.35};
+  double feedback_resync_threshold{0.5};
+  int max_input_publishers{1};
+};
+
 class HcTjMarvinBridgeNode : public rclcpp::Node {
  public:
   explicit HcTjMarvinBridgeNode(const std::string& config_path = "");
@@ -76,6 +87,8 @@ class HcTjMarvinBridgeNode : public rclcpp::Node {
   ~HcTjMarvinBridgeNode() override;
 
  private:
+  using Clock = std::chrono::steady_clock;
+
   void load_config(const std::string& config_path);
   void build_joint_name_map();
   void setup_ros_interfaces();
@@ -90,6 +103,15 @@ class HcTjMarvinBridgeNode : public rclcpp::Node {
       const std::array<std::array<double, 7>, 2>& joint_positions_deg,
       const std::array<std::array<double, 6>, 2>& cartesian_wrenches);
   void joint_cmd_callback(const sensor_msgs::msg::JointState::SharedPtr msg);
+  void ingest_smoothed_target(const sensor_msgs::msg::JointState::SharedPtr& msg);
+  void step_command_smoother(const void* dcss_ptr,
+                             const sensor_msgs::msg::JointState& measured_msg,
+                             Clock::time_point now);
+  void dispatch_smoothed_targets(const void* dcss_ptr,
+                                 const std::vector<std::string>& names,
+                                 const std::vector<double>& positions_rad);
+  bool is_smoother_control_ready() const;
+  void clear_smoother_stream();
   void emergency_stop_callback(const std_msgs::msg::Bool::SharedPtr msg);
   void enable_callback(const std_msgs::msg::Bool::SharedPtr msg);
   void block_control(const char* reason, bool broadcast);
@@ -136,7 +158,6 @@ class HcTjMarvinBridgeNode : public rclcpp::Node {
   ArmSideConfig left_cfg_;
   ArmSideConfig right_cfg_;
 
-  using Clock = std::chrono::steady_clock;
   // ROS 默认互斥回调组持有这些状态。回零逐拍推进，不另起 SDK 写线程。
   bool robot_connected_{false};
   bool feedback_ok_{false};
@@ -197,6 +218,19 @@ class HcTjMarvinBridgeNode : public rclcpp::Node {
   rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr base_stop_pub_;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr hardware_ready_pub_;
   std::atomic<bool> hardware_ready_{false};
+
+  std::string joint_cmd_topic_{"/action/joint_states"};
+  CommandSmoothingConfig smoother_cfg_{};
+  JointTrajectorySmoother smoother_{};
+  std::vector<std::string> smoother_target_names_;
+  std::vector<double> smoother_target_positions_;
+  std::unordered_map<std::string, double> smoother_measured_cache_;
+  Clock::time_point smoother_last_input_time_{};
+  Clock::time_point smoother_last_step_time_{};
+  bool smoother_active_{false};
+  bool smoother_holding_gap_{false};
+  bool smoother_step_initialized_{false};
+  int64_t smoother_last_target_stamp_ns_{0};
 };
 
 }  // namespace hc_tj_marvin_bridge

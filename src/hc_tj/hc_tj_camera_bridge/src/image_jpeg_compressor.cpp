@@ -38,12 +38,12 @@ public:
 
     // Color is a live sensor stream.  Always prefer the newest frame and do
     // not block the camera path when a subscriber cannot keep up.
-    auto output_qos = rclcpp::QoS(rclcpp::KeepLast(1))
+    auto output_qos = rclcpp::QoS(rclcpp::KeepLast(6))
       .best_effort().durability_volatile();
     publisher_ = create_publisher<sensor_msgs::msg::CompressedImage>(output_topic, output_qos);
     subscription_ = create_subscription<sensor_msgs::msg::Image>(
       input_topic,
-      rclcpp::SensorDataQoS().keep_last(1),
+      rclcpp::SensorDataQoS().keep_last(6),
       std::bind(&ImageJpegCompressor::on_image, this, std::placeholders::_1));
 
     RCLCPP_INFO(

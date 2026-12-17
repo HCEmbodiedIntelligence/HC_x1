@@ -90,4 +90,6 @@ camera_bridge_head_calibration:
     wrist_color_width: 640
     wrist_color_height: 480
     rgb_optical_frame: "eye_rgb_optical"
+    # TBXJ_Link 机械轴为 +X 向左、+Y 向上、+Z 向前；绕自身 +Z 轴正向转 180° (+pi) 后转为正向图像光学系 (+X 向右、+Y 向下、+Z 向前)
+    head_to_depth_optical_xyz_rpy: [0.0, 0.0, 0.0, 0.0, 0.0, 3.141592653589793]
     publish_robot_static_tf: false

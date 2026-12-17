@@ -4,7 +4,7 @@ set -euo pipefail
 PROJECT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   echo "用法: $0 [设备:=false] [设备_control:=false] [--no-*] [launch 参数]"
-  echo "控制开关: arms_control、left_arm_control、right_arm_control、waist_control、chassis_control"
+  echo "控制开关: arms_control、left_arm_control、right_arm_control、waist_control、chassis_control、hands_control"
   echo "设备开关: arms、waist、chassis、hands、camera、head_camera、wrist_cameras、gpio_estop"
   echo "只负责 X1L 硬件和 /action、/observation、/control、/status 标准接口；不启动 HC Teleop 中间件或逆解。"
   exit 0
@@ -30,7 +30,17 @@ cleanup() {
   for pid in "${PIDS[@]}"; do
     kill -TERM "-${pid}" 2>/dev/null || kill -TERM "${pid}" 2>/dev/null || true
   done
-  sleep 1
+  for _ in {1..40}; do
+    local any_alive=0
+    for pid in "${PIDS[@]}"; do
+      if kill -0 "${pid}" 2>/dev/null; then
+        any_alive=1
+        break
+      fi
+    done
+    [[ "${any_alive}" -eq 0 ]] && break
+    sleep 0.1
+  done
   for pid in "${PIDS[@]}"; do
     kill -KILL "-${pid}" 2>/dev/null || kill -KILL "${pid}" 2>/dev/null || true
     wait "${pid}" 2>/dev/null || true
@@ -57,6 +67,7 @@ WAIST_CONTROL=true
 ENABLE_CHASSIS=true
 CHASSIS_CONTROL=true
 ENABLE_HANDS=true
+HANDS_CONTROL=true
 ENABLE_CAMERA=true
 ENABLE_HEAD_CAMERA=true
 ENABLE_WRIST_CAMERAS=true
@@ -92,6 +103,7 @@ for arg in "$@"; do
     wrist_cameras:=*) ENABLE_WRIST_CAMERAS="$(_parse_bool "${arg#*=}")" || { err "无效参数: ${arg}"; exit 2; } ;;
     --no-hands) ENABLE_HANDS=false ;;
     hands:=*) ENABLE_HANDS="$(_parse_bool "${arg#*=}")" || { err "无效参数: ${arg}"; exit 2; } ;;
+    hands_control:=*) HANDS_CONTROL="$(_parse_bool "${arg#*=}")" || { err "无效参数: ${arg}"; exit 2; } ;;
     --no-d405|d405:=*)
       # Accepted for X1 CLI parity.
       ;;
@@ -154,6 +166,40 @@ if [[ -z "${FASTDDS_DEFAULT_PROFILES_FILE:-}" && -f "${DEFAULT_SHM_PROFILE}" ]];
 fi
 
 export PYTHONUNBUFFERED=1
+export RMW_FASTRTPS_PUBLICATION_MODE="${RMW_FASTRTPS_PUBLICATION_MODE:-ASYNCHRONOUS}"
+
+# 清理前序进程异常退出遗留且当前无任何进程持有锁的 FastDDS SHM 端口段，避免 pthread_cond 损坏导致 330ms 轮询退化
+/usr/bin/python3 - <<'PY' 2>/dev/null || true
+import fcntl, glob, os, re
+for path in glob.glob("/dev/shm/fastrtps_port[0-9]*"):
+    m = re.fullmatch(r"/dev/shm/(fastrtps_port\d+)", path)
+    if not m:
+        continue
+    base = m.group(1)
+    el = f"/dev/shm/{base}_el"
+    sl = f"/dev/shm/{base}_sl"
+    in_use = False
+    for lk_path in (el, sl):
+        if not os.path.exists(lk_path):
+            continue
+        try:
+            fd = os.open(lk_path, os.O_RDWR)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except BlockingIOError:
+                in_use = True
+            finally:
+                os.close(fd)
+        except OSError:
+            in_use = True
+    if not in_use:
+        for victim in (path, el, sl):
+            try:
+                os.unlink(victim)
+            except OSError:
+                pass
+PY
 export PYTHONPATH="${PROJECT_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
 export MARVIN_SDK_PATH="${MARVIN_SDK_PATH:-${PROJECT_ROOT}/vendor/marvin}"
 export MARVIN_CONTRL_SDK_SUBDIR="${MARVIN_CONTRL_SDK_SUBDIR:-contrlSDK100343}"
@@ -187,9 +233,38 @@ NORMALIZED_ARGS=(
 log "ROS_DOMAIN_ID=${ROS_DOMAIN_ID}, RMW=${RMW_IMPLEMENTATION}, MARVIN_SDK=${MARVIN_CONTRL_SDK_SUBDIR}"
 log "日志目录: ${LOG_DIR}"
 
+# 12 核四分区 CPU 隔离策略（X1L: CPU 0 中断/OS, CPU 1-3 isolcpus 硬实时专属单线程, CPU 4-5 控制支撑, CPU 6-11 相机编码与录制围栏）
+SUPPORT_TASKSET=()
+MEDIA_TASKSET=()
+if command -v taskset >/dev/null 2>&1 && [[ "$(nproc --all 2>/dev/null || echo 1)" -ge 12 ]]; then
+  if pgrep -f "[j]oint_driver_redis" >/dev/null 2>&1; then
+    # X1L 实机 CPU 1 已由 1 kHz EtherCAT 主站线程 ecat_task (SCHED_FIFO 90) 独占，
+    # 将 Marvin 100 Hz 实时主线程独立置于零中断 CPU 4，控制支撑线程置于 CPU 5。
+    DEFAULT_MARVIN_CPU="4"
+    DEFAULT_SUPPORT_CPUS="5"
+  else
+    DEFAULT_MARVIN_CPU="1"
+    DEFAULT_SUPPORT_CPUS="4-5"
+  fi
+  HC_X1_SUPPORT_CPUS="${HC_X1_SUPPORT_CPUS:-${DEFAULT_SUPPORT_CPUS}}"
+  HC_X1_MEDIA_CPUS="${HC_X1_MEDIA_CPUS:-8-11}"
+  [[ "${HC_X1_SUPPORT_CPUS}" != "off" ]] && {
+    SUPPORT_TASKSET=(taskset -c "${HC_X1_SUPPORT_CPUS}")
+    taskset -pc "${HC_X1_SUPPORT_CPUS}" "$$" >/dev/null 2>&1 || true
+  }
+  [[ "${HC_X1_MEDIA_CPUS}" != "off" ]] && MEDIA_TASKSET=(taskset -c "${HC_X1_MEDIA_CPUS}")
+  export HC_SUPPORT_CPUS="${HC_X1_SUPPORT_CPUS}"
+  export HC_MARVIN_RT_CPU="${HC_MARVIN_RT_CPU:-${DEFAULT_MARVIN_CPU}}"
+  log "启用 12 核分区绑核: Marvin 100Hz 主线程->CPU ${HC_MARVIN_RT_CPU}, 驱动支撑->CPU ${HC_X1_SUPPORT_CPUS}, 相机压缩/转发->CPU ${HC_X1_MEDIA_CPUS}"
+fi
+
 : >"${LOG_DIR}/drivers/upper_body.log"
-log "启动 X1L 上半身驱动 (Marvin 双臂 + JointDriver 4-DOF 腰部)..."
-setsid bash "${PROJECT_ROOT}/src/hc_tj/run_hc_tj.sh" \
+log "启动 X1L 上半身驱动 (Marvin 双臂 + JointDriver 4-DOF 腰部 + 内置 C++ 100Hz 关节平滑)..."
+MARVIN_NICE_PREFIX=()
+if nice -n "${HC_MARVIN_NICE:--15}" true >/dev/null 2>&1; then
+  MARVIN_NICE_PREFIX=(nice -n "${HC_MARVIN_NICE:--15}")
+fi
+setsid "${SUPPORT_TASKSET[@]}" "${MARVIN_NICE_PREFIX[@]}" bash "${PROJECT_ROOT}/src/hc_tj/run_hc_tj.sh" \
   "hardware_config:=${HARDWARE_CFG}" \
   "${NORMALIZED_ARGS[@]}" \
   >"${LOG_DIR}/drivers/upper_body.log" 2>&1 &
@@ -197,33 +272,53 @@ PIDS+=("$!")
 
 if [[ "${ENABLE_CHASSIS}" == true ]]; then
   log "启动 X1L 底盘桥接 (control:=${CHASSIS_CONTROL})..."
-  setsid bash "${PROJECT_ROOT}/src/hc_tj/run_chassis_bridge.sh" \
+  setsid "${SUPPORT_TASKSET[@]}" bash "${PROJECT_ROOT}/src/hc_tj/run_chassis_bridge.sh" \
     "control:=${CHASSIS_CONTROL}" \
     >"${LOG_DIR}/drivers/chassis.log" 2>&1 &
   PIDS+=("$!")
 fi
 
 if [[ "${ENABLE_HANDS}" == true ]]; then
-  log "启动 X1L 双手 OmniHand RS485 桥接 (Domain ${ROS_DOMAIN_ID}, DDS=${FASTRTPS_DEFAULT_PROFILES_FILE:-default})..."
-  setsid bash "${PROJECT_ROOT}/src/omnihand_o10_rs485_bridge/run_omnihand_rs485.sh" \
+  log "启动 X1L 双手 OmniHand RS485 桥接 (control:=${HANDS_CONTROL}, Domain ${ROS_DOMAIN_ID}, DDS=${FASTRTPS_DEFAULT_PROFILES_FILE:-default})..."
+  setsid "${SUPPORT_TASKSET[@]}" bash "${PROJECT_ROOT}/src/omnihand_o10_rs485_bridge/run_omnihand_rs485.sh" \
     --skip-uart-config \
+    "enable_control:=${HANDS_CONTROL}" \
     >"${LOG_DIR}/drivers/hands.log" 2>&1 &
   PIDS+=("$!")
 fi
 
-log "启动 X1L 100 Hz 关节命令平滑节点..."
-SMOOTHER_CPU="${HC_X1_SMOOTHER_CPU:-}"
-SMOOTHER_COMMAND=(/usr/bin/python3 -u
-  "${PROJECT_ROOT}/hc_x1/joint_command_smoother.py"
-  --config "${PROJECT_ROOT}/config/x1l_hardware.yaml")
-for arg in "${NORMALIZED_ARGS[@]}"; do
-  SMOOTHER_COMMAND+=("--launch-arg=${arg}")
-done
-if [[ -n "${SMOOTHER_CPU}" && "${SMOOTHER_CPU}" != "off" ]]; then
-  SMOOTHER_COMMAND=(taskset -c "${SMOOTHER_CPU}" "${SMOOTHER_COMMAND[@]}")
+CPP_SMOOTHER_ENABLED="$(/usr/bin/python3 - "${HARDWARE_CFG}" <<'PY'
+import sys, yaml
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        cfg = yaml.safe_load(f) or {}
+    sm = cfg.get("command_smoothing")
+    enabled = True if sm is None else bool(sm.get("enabled", True))
+except Exception:
+    enabled = True
+print("true" if enabled else "false")
+PY
+)"
+
+if [[ "${CPP_SMOOTHER_ENABLED}" == "true" && "${HC_X1_FORCE_PYTHON_SMOOTHER:-0}" != "1" ]]; then
+  log "已由 hc_tj_marvin_bridge_cpp 内置 C++ 100 Hz 实时环直接接管 /action/joint_states 平滑（跳过独立 Python smoother 进程）"
+else
+  log "启动 X1L 100 Hz Python 关节命令平滑节点..."
+  SMOOTHER_CPU="${HC_X1_SMOOTHER_CPU:-}"
+  SMOOTHER_COMMAND=(/usr/bin/python3 -u
+    "${PROJECT_ROOT}/hc_x1/joint_command_smoother.py"
+    --config "${PROJECT_ROOT}/config/x1l_hardware.yaml")
+  for arg in "${NORMALIZED_ARGS[@]}"; do
+    SMOOTHER_COMMAND+=("--launch-arg=${arg}")
+  done
+  if [[ -n "${SMOOTHER_CPU}" && "${SMOOTHER_CPU}" != "off" ]]; then
+    SMOOTHER_COMMAND=(taskset -c "${SMOOTHER_CPU}" "${SMOOTHER_COMMAND[@]}")
+  elif ((${#SUPPORT_TASKSET[@]})); then
+    SMOOTHER_COMMAND=("${SUPPORT_TASKSET[@]}" "${SMOOTHER_COMMAND[@]}")
+  fi
+  setsid "${SMOOTHER_COMMAND[@]}" >"${LOG_DIR}/joint_smoother.log" 2>&1 &
+  PIDS+=("$!")
 fi
-setsid "${SMOOTHER_COMMAND[@]}" >"${LOG_DIR}/joint_smoother.log" 2>&1 &
-PIDS+=("$!")
 
 if [[ "${ENABLE_CAMERA}" == true ]]; then
   if command -v systemctl >/dev/null 2>&1 && ! systemctl is-active --quiet watchdog-camera-driver.service; then
@@ -252,11 +347,16 @@ if [[ "${ENABLE_CAMERA}" == true ]]; then
     )
   fi
 
+  CAM_NICE_PREFIX=()
+  if nice -n "${HC_X1_CAMERA_NICE:--3}" true >/dev/null 2>&1; then
+    CAM_NICE_PREFIX=(nice -n "${HC_X1_CAMERA_NICE:--3}")
+  fi
+
   for spec in "${CAM_SPECS[@]}"; do
     bin_name="${spec%%:*}"
     node="${spec##*:}"
     log "启动 X1L 相机压缩节点 ${node} (${bin_name}, Domain ${HC_X1L_CAMERA_DOMAIN_ID})..."
-    setsid bash -c '
+    setsid "${MEDIA_TASKSET[@]}" "${CAM_NICE_PREFIX[@]}" bash -c '
       set +u
       source /opt/ros/humble/setup.bash
       source "$1/install/setup.bash"
@@ -275,7 +375,7 @@ if [[ "${ENABLE_CAMERA}" == true ]]; then
   done
 
   log "启动 X1L 跨域相机转发 (Domain ${HC_X1L_CAMERA_DOMAIN_ID} -> Domain ${ROS_DOMAIN_ID})..."
-  setsid bash -c '
+  setsid "${MEDIA_TASKSET[@]}" "${CAM_NICE_PREFIX[@]}" bash -c '
     (
       set +u
       source /opt/ros/humble/setup.bash
@@ -314,7 +414,7 @@ if [[ "${ENABLE_CAMERA}" == true ]]; then
   PIDS+=("$!")
 
   log "启动 X1L 相机内外参桥接 (Domain ${ROS_DOMAIN_ID})..."
-  setsid "${PROJECT_ROOT}/install/hc_tj_camera_bridge/lib/hc_tj_camera_bridge/camera_calibration_json_bridge" \
+  setsid env RMW_FASTRTPS_PUBLICATION_MODE=SYNCHRONOUS "${SUPPORT_TASKSET[@]}" "${CAM_NICE_PREFIX[@]}" "${PROJECT_ROOT}/install/hc_tj_camera_bridge/lib/hc_tj_camera_bridge/camera_calibration_json_bridge" \
     --ros-args -r __node:=camera_bridge_head_calibration --params-file "${CAMERA_CFG}" \
     >"${LOG_DIR}/camera_calibration.log" 2>&1 &
   PIDS+=("$!")
@@ -323,7 +423,7 @@ fi
 GPIO_ESTOP_PATH="${HC_GPIO_ESTOP_PATH:-/sys/class/gpio/gpio309/value}"
 if [[ "${ENABLE_GPIO_ESTOP}" == true && -r "${GPIO_ESTOP_PATH}" ]]; then
   log "启动 X1L 物理急停桥接 (${GPIO_ESTOP_PATH})..."
-  setsid bash -c 'set +u; source /opt/ros/humble/setup.bash; set -u; exec /usr/bin/python3 -u "$1" --gpio-path "$2" --trigger-value "$3"' \
+  setsid "${SUPPORT_TASKSET[@]}" bash -c 'set +u; source /opt/ros/humble/setup.bash; set -u; exec /usr/bin/python3 -u "$1" --gpio-path "$2" --trigger-value "$3"' \
     _ "${PROJECT_ROOT}/hc_x1/gpio_estop_bridge.py" "${GPIO_ESTOP_PATH}" "${HC_GPIO_ESTOP_TRIGGER:-1}" \
     >"${LOG_DIR}/gpio_estop.log" 2>&1 &
   PIDS+=("$!")

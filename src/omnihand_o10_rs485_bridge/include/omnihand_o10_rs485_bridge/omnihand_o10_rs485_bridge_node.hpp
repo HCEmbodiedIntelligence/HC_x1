@@ -70,6 +70,7 @@ class OmniHandO10Rs485BridgeNode : public rclcpp::Node {
   uint8_t hand_device_id_{1};
   bool enable_left_{true};
   bool enable_right_{true};
+  bool enable_control_{true};
   bool enable_vibration_feedback_{false};
   std::string vibration_topic_{"/observation/hands/vibration_feedback"};
   double vibration_rate_hz_{10.0};
