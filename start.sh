@@ -58,6 +58,7 @@ if pgrep -f "hc_tj_marvin_bridge_node|run_x1l_all.sh|run_hc_tj_all.sh" >/dev/nul
   exit 2
 fi
 
+HARDWARE_CFG="${PROJECT_ROOT}/install/hc_tj_marvin_bridge_cpp/share/hc_tj_marvin_bridge_cpp/config/hardware_x1l.yaml"
 ENABLE_ARMS=true
 ARMS_CONTROL=true
 LEFT_ARM_CONTROL=true
@@ -84,6 +85,7 @@ _parse_bool() {
 
 for arg in "$@"; do
   case "${arg,,}" in
+    hardware_config:=*) HARDWARE_CFG="${arg#*=}" ;;
     --no-arms) ENABLE_ARMS=false ;;
     arms:=*) ENABLE_ARMS="$(_parse_bool "${arg#*=}")" || { err "无效参数: ${arg}"; exit 2; } ;;
     arms_control:=*) ARMS_CONTROL="$(_parse_bool "${arg#*=}")" || { err "无效参数: ${arg}"; exit 2; } ;;
@@ -119,51 +121,19 @@ if [[ "${ENABLE_HANDS}" == true ]] && pgrep -f "omnihand_o10_rs485_bridge_node|r
 fi
 
 mkdir -p "${LOG_DIR}/drivers"
-export HC_X1L_CAMERA_DOMAIN_ID="${HC_X1L_CAMERA_DOMAIN_ID:-21}"
 export HC_X1L_CYCLONEDDS_URI="${HC_X1L_CYCLONEDDS_URI:-file://${PROJECT_ROOT}/src/hc_tj/hc_tj_camera_bridge/config/cyclonedds_domain21.xml}"
 
-# 主控域默认固定为 Domain 0 + FastDDS，防止 ~/.bashrc 注入的相机域 CycloneDDS 环境污染主控节点。
-# 如需显式覆盖主控域或 RMW，请使用 HC_X1_ROS_DOMAIN_ID / HC_X1_RMW_IMPLEMENTATION。
-if [[ -n "${HC_X1_ROS_DOMAIN_ID:-}" ]]; then
-  export ROS_DOMAIN_ID="${HC_X1_ROS_DOMAIN_ID}"
-else
-  if [[ -n "${ROS_DOMAIN_ID:-}" && "${ROS_DOMAIN_ID}" != "0" ]]; then
-    log "忽略当前 Shell 继承的 ROS_DOMAIN_ID=${ROS_DOMAIN_ID}，主控域固定为 0（如需覆盖请设置 HC_X1_ROS_DOMAIN_ID）"
-  fi
-  export ROS_DOMAIN_ID=0
-fi
-export ROS_LOCALHOST_ONLY="${ROS_LOCALHOST_ONLY:-0}"
+source "${PROJECT_ROOT}/scripts/x1l_ros_env.sh"
+hc_x1l_configure_control_env "${ENABLE_CAMERA}"
 
-if [[ -n "${HC_X1_RMW_IMPLEMENTATION:-}" ]]; then
-  export RMW_IMPLEMENTATION="${HC_X1_RMW_IMPLEMENTATION}"
-else
-  if [[ -n "${RMW_IMPLEMENTATION:-}" && "${RMW_IMPLEMENTATION}" != "rmw_fastrtps_cpp" ]]; then
-    log "忽略当前 Shell 继承的 RMW_IMPLEMENTATION=${RMW_IMPLEMENTATION}，主控域固定为 rmw_fastrtps_cpp（如需覆盖请设置 HC_X1_RMW_IMPLEMENTATION）"
-  fi
-  export RMW_IMPLEMENTATION="rmw_fastrtps_cpp"
-fi
-
-if [[ "${RMW_IMPLEMENTATION}" != "rmw_cyclonedds_cpp" ]]; then
-  unset CYCLONEDDS_URI
-fi
-
-if [[ "${ENABLE_CAMERA}" == true && "${ROS_DOMAIN_ID}" == "${HC_X1L_CAMERA_DOMAIN_ID}" ]]; then
-  err "主控域 ROS_DOMAIN_ID (${ROS_DOMAIN_ID}) 不能与相机域 HC_X1L_CAMERA_DOMAIN_ID (${HC_X1L_CAMERA_DOMAIN_ID}) 相同；请更换 HC_X1_ROS_DOMAIN_ID 或关闭相机 (--no-camera)。"
+# 在任何硬件准备或驱动进程之前确定唯一的平滑路径。驱动与启动检查使用同一份配置。
+if ! selection="$(PYTHONPATH="${PROJECT_ROOT}" /usr/bin/python3 -m hc_x1.launch_config \
+    "${HARDWARE_CFG}" "${LOG_DIR}" "${HC_X1_FORCE_PYTHON_SMOOTHER:-0}")"; then
   exit 2
 fi
-
-DEFAULT_SHM_PROFILE="${HOME}/shm_profile.xml"
-if [[ -z "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" && -n "${FASTDDS_DEFAULT_PROFILES_FILE:-}" ]]; then
-  export FASTRTPS_DEFAULT_PROFILES_FILE="${FASTDDS_DEFAULT_PROFILES_FILE}"
-elif [[ -z "${FASTDDS_DEFAULT_PROFILES_FILE:-}" && -n "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" ]]; then
-  export FASTDDS_DEFAULT_PROFILES_FILE="${FASTRTPS_DEFAULT_PROFILES_FILE}"
-fi
-if [[ -z "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" && -f "${DEFAULT_SHM_PROFILE}" ]]; then
-  export FASTRTPS_DEFAULT_PROFILES_FILE="${DEFAULT_SHM_PROFILE}"
-fi
-if [[ -z "${FASTDDS_DEFAULT_PROFILES_FILE:-}" && -f "${DEFAULT_SHM_PROFILE}" ]]; then
-  export FASTDDS_DEFAULT_PROFILES_FILE="${DEFAULT_SHM_PROFILE}"
-fi
+mapfile -t configs <<<"${selection}"
+HARDWARE_CFG="${configs[0]}"
+PYTHON_SMOOTHER_CFG="${configs[1]:-}"
 
 export PYTHONUNBUFFERED=1
 export RMW_FASTRTPS_PUBLICATION_MODE="${RMW_FASTRTPS_PUBLICATION_MODE:-ASYNCHRONOUS}"
@@ -217,7 +187,6 @@ if [[ "${ENABLE_HANDS}" == true ]]; then
   export RS485_HAND_SKIP_UART_CONFIG=true
 fi
 
-HARDWARE_CFG="${PROJECT_ROOT}/install/hc_tj_marvin_bridge_cpp/share/hc_tj_marvin_bridge_cpp/config/hardware_x1l.yaml"
 COMMON_CAMERA_CFG="${PROJECT_ROOT}/install/hc_tj_camera_bridge/share/hc_tj_camera_bridge/config/common_cameras.yaml"
 CAMERA_CFG="${PROJECT_ROOT}/install/hc_tj_camera_bridge/share/hc_tj_camera_bridge/config/cameras_x1l.yaml"
 
@@ -289,7 +258,7 @@ if [[ "${HC_TOPOLOGY_ACTIVE:-0}" == "1" ]]; then
 fi
 
 : >"${LOG_DIR}/drivers/upper_body.log"
-log "启动 X1L 上半身驱动 (Marvin 双臂 + JointDriver 4-DOF 腰部 + 内置 C++ 100Hz 关节平滑)..."
+log "启动上半身驱动，配置 ${HARDWARE_CFG} ..."
 MARVIN_NICE_PREFIX=()
 if nice -n "${HC_MARVIN_NICE:--15}" true >/dev/null 2>&1; then
   MARVIN_NICE_PREFIX=(nice -n "${HC_MARVIN_NICE:--15}")
@@ -317,27 +286,14 @@ if [[ "${ENABLE_HANDS}" == true ]]; then
   PIDS+=("$!")
 fi
 
-CPP_SMOOTHER_ENABLED="$(PYTHONPATH="${PROJECT_ROOT}" /usr/bin/python3 - "${HARDWARE_CFG}" <<'PY'
-import sys
-from hc_x1.yaml_loader import load_yaml_with_base
-try:
-    cfg = load_yaml_with_base(sys.argv[1])
-    sm = cfg.get("command_smoothing")
-    enabled = True if sm is None else bool(sm.get("enabled", True))
-except Exception:
-    enabled = True
-print("true" if enabled else "false")
-PY
-)"
-
-if [[ "${CPP_SMOOTHER_ENABLED}" == "true" && "${HC_X1_FORCE_PYTHON_SMOOTHER:-0}" != "1" ]]; then
+if [[ -z "${PYTHON_SMOOTHER_CFG}" ]]; then
   log "已由 hc_tj_marvin_bridge_cpp 内置 C++ 100 Hz 实时环直接接管 /action/joint_states 平滑（跳过独立 Python smoother 进程）"
 else
-  log "启动 X1L 100 Hz Python 关节命令平滑节点..."
+  log "启动 100 Hz Python 关节命令平滑节点，配置 ${PYTHON_SMOOTHER_CFG} ..."
   SMOOTHER_CPU="${HC_X1_SMOOTHER_CPU:-}"
   SMOOTHER_COMMAND=(/usr/bin/python3 -u
     "${PROJECT_ROOT}/hc_x1/joint_command_smoother.py"
-    --config "${PROJECT_ROOT}/config/x1l_hardware.yaml")
+    --config "${PYTHON_SMOOTHER_CFG}")
   for arg in "${NORMALIZED_ARGS[@]}"; do
     SMOOTHER_COMMAND+=("--launch-arg=${arg}")
   done

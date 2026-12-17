@@ -1,6 +1,7 @@
 import math
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -119,6 +120,7 @@ class StartupCheckTests(unittest.TestCase):
         for name in (
             'install',
             'hc_x1',
+            'scripts',
             'src/hc_tj',
             'src/omnihand_o10_rs485_bridge',
             'bin',
@@ -129,6 +131,14 @@ class StartupCheckTests(unittest.TestCase):
         script = script.replace('source /opt/ros/humble/setup.bash', ': # test ROS environment')
         (root / 'start.sh').write_text(script)
         (root / 'install/setup.bash').write_text('')
+        for helper in ('scripts/x1l_ros_env.sh', 'hc_x1/__init__.py',
+                       'hc_x1/launch_config.py', 'hc_x1/yaml_loader.py'):
+            shutil.copyfile(ROOT / helper, root / helper)
+        config = root / 'install/hc_tj_marvin_bridge_cpp/share/hc_tj_marvin_bridge_cpp/config'
+        config.mkdir(parents=True)
+        for filename in ('hardware_x1l.yaml', 'common_hardware.yaml'):
+            shutil.copyfile(ROOT / 'src/hc_tj/config' / filename, config / filename)
+        shutil.copytree(ROOT / 'config', root / 'config')
         (root / 'bin/pgrep').write_text(pgrep_script)
         (root / 'bin/pgrep').chmod(0o755)
         driver = root / 'src/hc_tj/run_hc_tj.sh'
@@ -159,7 +169,8 @@ class StartupCheckTests(unittest.TestCase):
         )
         for key in ('FASTRTPS_DEFAULT_PROFILES_FILE', 'FASTDDS_DEFAULT_PROFILES_FILE',
                     'ROS_DOMAIN_ID', 'RMW_IMPLEMENTATION', 'CYCLONEDDS_URI',
-                    'HC_X1_ROS_DOMAIN_ID', 'HC_X1_RMW_IMPLEMENTATION', 'OMNIHAND_SDK_ROOT'):
+                    'HC_X1_ROS_DOMAIN_ID', 'HC_X1_RMW_IMPLEMENTATION', 'OMNIHAND_SDK_ROOT',
+                    'HC_X1_FORCE_PYTHON_SMOOTHER'):
             env.pop(key, None)
         if extra_env:
             env.update(extra_env)
@@ -210,7 +221,7 @@ class StartupCheckTests(unittest.TestCase):
             returncode, output = self._run_stub_launcher(root, ['--no-camera', '--no-chassis'])
             self.assertNotEqual(returncode, 0, output)
             calls = (root / 'hand_calls.txt').read_text().splitlines()
-            self.assertEqual(calls, ['--prepare-only', '--skip-uart-config'])
+            self.assertEqual(calls, ['--prepare-only', '--skip-uart-config enable_control:=true'])
             hand_env = dict(
                 line.split('=', 1)
                 for line in (root / 'hand.env').read_text().splitlines()

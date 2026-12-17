@@ -2,11 +2,15 @@ using namespace hc_tj_marvin_bridge;
 using namespace std::chrono_literals;
 using Joint = sensor_msgs::msg::JointState;
 using Trigger = std_srvs::srv::Trigger;
+#include "drag_scenarios.hpp"
 int main(int argc, char** argv) {
-  assert(argc==3);
+  assert(argc==4);
   const std::string test=argv[2];
-  if(test=="readonly") rclcpp::params["enable_left_arm_control"]=false;
+  if(test=="readonly" || test=="drag_readonly") rclcpp::params["enable_left_arm_control"]=false;
   HcTjMarvinBridgeNode n(argv[1]);
+  const bool cpp = std::string(argv[3]) == "cpp";
+  assert(n.smoother_cfg_.enabled == cpp);
+  assert(n.joint_cmd_topic_ == (cpp ? "/action/joint_states" : "/control/joint_cmd"));
   if (test != "startup_auto_home") n.auto_home_on_start_ = false;
   n.waist_redis_=std::make_unique<sw::redis::Redis>();
   auto& db=*n.waist_redis_;
@@ -37,7 +41,12 @@ int main(int argc, char** argv) {
       n.reset_service_callback({},result);return result->success; };
   auto msg=std::make_shared<Joint>();
   msg->name=n.published_joint_names_;msg->position.resize(msg->name.size(),0.01);
-  auto send=[&](){msg->header.stamp=n.now();n.joint_cmd_callback(msg);};
+  auto send=[&](){
+    msg->header.stamp=n.now();
+    n.joint_cmd_callback(msg);
+    // The integrated smoother dispatches on the next 100 Hz feedback tick.
+    if(n.smoother_cfg_.enabled) tick();
+  };
   auto waist=[&](){
 #ifdef X1_ONLY
     n.waist_send_servoj();
@@ -84,6 +93,21 @@ int main(int argc, char** argv) {
   update();tick();update();tick();
   assert(ready());assert(!n.joint_state_pub_->sent.empty());
   assert(n.joint_state_pub_->sent.back().position.size()==(large?18u:17u));
+  if(test.rfind("drag_",0)==0) {
+    if (test == "drag_homing_guard") {
+      enable(true);
+      feedback.m_In[0].m_DragSpType = 1;
+      tick();
+      enable(false);
+      assert(!reset());
+      feedback.m_In[0].m_DragSpType = 0;
+      tick();
+      assert(!reset());  // Pending measured pose anchor still excludes homing.
+      return 0;
+    }
+    run_drag_case(test,n,[&](){update();tick();},send,enable,stop);
+    return 0;
+  }
   if(test=="startup"){send();waist();assert(!arm_a&&!arm_b&&db.writes.empty());return 0;}
   if(test=="physical"){
     feedback.m_State[0].m_ERRCode=ARM_ERR_Emcy;

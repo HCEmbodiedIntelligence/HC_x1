@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -25,6 +26,11 @@ class Redis;
 }
 
 namespace hc_tj_marvin_bridge {
+
+// Keep vendor types private to the implementation.
+struct MarvinFeedback;
+inline constexpr double kRad2Deg = 180.0 / M_PI;
+inline constexpr double kDeg2Rad = M_PI / 180.0;
 
 struct ArmSideConfig {
   char sdk_arm{'A'};
@@ -105,19 +111,21 @@ class HcTjMarvinBridgeNode : public rclcpp::Node {
       const std::array<std::array<double, 6>, 2>& cartesian_wrenches);
   void joint_cmd_callback(const sensor_msgs::msg::JointState::SharedPtr msg);
   void ingest_smoothed_target(const sensor_msgs::msg::JointState::SharedPtr& msg);
-  void step_command_smoother(const void* dcss_ptr,
+  void step_command_smoother(const MarvinFeedback& feedback,
                              const sensor_msgs::msg::JointState& measured_msg,
                              Clock::time_point now);
-  void dispatch_smoothed_targets(const void* dcss_ptr,
+  void dispatch_smoothed_targets(const MarvinFeedback& feedback,
                                  const std::vector<std::string>& names,
                                  const std::vector<double>& positions_rad);
-  bool is_smoother_control_ready() const;
+  bool control_authorized() const;
   void clear_smoother_stream();
   void emergency_stop_callback(const std_msgs::msg::Bool::SharedPtr msg);
   void enable_callback(const std_msgs::msg::Bool::SharedPtr msg);
   void drag_command_callback(const std_msgs::msg::String::SharedPtr msg);
-  void reconcile_and_publish_drag_status(const void* dcss_ptr, Clock::time_point now,
-                                         bool force_publish = false);
+  bool observe_drag_feedback(const MarvinFeedback& feedback);
+  bool reconcile_drag(const MarvinFeedback& feedback, Clock::time_point now);
+  void publish_drag_status(bool force);
+  void invalidate_drag_targets();
   bool arm_drag_active(size_t side) const;
   void force_exit_all_drag();
   void block_control(const char* reason, bool broadcast);
@@ -227,12 +235,17 @@ class HcTjMarvinBridgeNode : public rclcpp::Node {
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr drag_status_pub_;
   std::atomic<bool> hardware_ready_{false};
 
-  std::array<int, 2> arm_drag_desired_{{0, 0}};
-  std::array<int, 2> last_sdk_drag_type_{{0, 0}};
-  std::array<bool, 2> last_tip_button_{{false, false}};
-  std::array<bool, 2> last_arm_stationary_{{true, true}};
+  struct ArmDragState {
+    int desired{0};
+    int sdk_mode{0};
+    bool tip{false};
+    bool stationary{false};
+    bool enter_sent{false};     // Enter command sent but not acknowledged.
+    bool anchor_pending{false}; // Exit not complete until measured pose is committed.
+    Clock::time_point retry_after{};
+  };
+  std::array<ArmDragState, 2> drag_{};
   std::string drag_last_error_;
-  Clock::time_point last_drag_reconcile_time_{};
   uint64_t drag_status_tick_counter_{0};
 
   std::string joint_cmd_topic_{"/action/joint_states"};

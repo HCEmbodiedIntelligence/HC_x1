@@ -2,13 +2,15 @@
 set -euo pipefail
 
 if [[ ! -f /opt/ros/humble/setup.bash ]]; then
-  echo "[HC_X1 CHECK] ROS 2 Humble 未安装" >&2
+  echo "[HC_X1L CHECK] ROS 2 Humble 未安装" >&2
   exit 2
 fi
 set +u
 source /opt/ros/humble/setup.bash
 set -u
-export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-13}"
+PROJECT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "${PROJECT_ROOT}/scripts/x1l_ros_env.sh"
+hc_x1l_configure_control_env
 
 status=0
 check_topic() {
@@ -29,7 +31,7 @@ check_topic() {
   echo "[正常] ${topic} (${role}=${count})"
 }
 
-echo "[HC_X1 CHECK] ROS_DOMAIN_ID=${ROS_DOMAIN_ID}"
+echo "[HC_X1L CHECK] ROS_DOMAIN_ID=${ROS_DOMAIN_ID}, RMW=${RMW_IMPLEMENTATION}"
 check_topic /observation/joint_states publisher
 check_topic /action/joint_states subscriber
 check_topic /action/base/command subscriber

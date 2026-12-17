@@ -22,6 +22,7 @@
 #define MSG(t) using SharedPtr = std::shared_ptr<t>
 struct Header { std::string frame_id; int64_t stamp{}; };
 namespace std_msgs::msg {
+struct String { MSG(String); std::string data; };
 struct Bool { MSG(Bool); bool data{}; };
 struct Float64MultiArray {
   MSG(Float64MultiArray);
@@ -71,6 +72,7 @@ struct Node {
   }
   struct Parameter { std::string as_string(){return "";} };
   Parameter get_parameter(std::string){return {};}
+  size_t count_publishers(const std::string&) const { return 1; }
   Time now(){return Time(std::chrono::system_clock::now().time_since_epoch().count());}
   template<class T> auto create_publisher(std::string, QoS){return std::make_shared<Publisher<T>>();}
   template<class T,class F> auto create_subscription(std::string topic, QoS, F f){
@@ -98,8 +100,8 @@ using Matrix4 = double[4][4];
 enum {FX_TRUE=1, ARM_STATE_POSITION=1, ARM_STATE_TORQ=3, ARM_IMP_JOINT=1, ARM_ERR_Emcy=13};
 struct DCSS {
   struct {int m_ERRCode{},m_CurState{ARM_STATE_TORQ};} m_State[2];
-  struct {int m_ImpType{1};} m_In[2];
-  struct {int m_OutFrameSerial{1}; double m_FB_Joint_Pos[7]{},m_FB_Joint_Vel[7]{},
+  struct {int m_ImpType{1},m_DragSpType{};} m_In[2];
+  struct {int m_OutFrameSerial{1},m_TipDI{}; double m_FB_Joint_Pos[7]{},m_FB_Joint_Vel[7]{},
       m_EST_Joint_Force[7]{},m_EST_Cart_FN[6]{};} m_Out[2];
 } feedback;
 bool freeze_arm=false, send_ok=true;
@@ -108,13 +110,39 @@ bool OnGetBuf(DCSS* out) {
   if(!freeze_arm) for(auto& x:feedback.m_Out) ++x.m_OutFrameSerial;
   *out=feedback;return true;
 }
-bool OnSetJointCmdPos_A(double*){++arm_a;return true;}
-bool OnSetJointCmdPos_B(double*){++arm_b;return true;}
-bool OnSetSend(){return send_ok;}
+// Record only committed SDK packets. The fake firmware acknowledges transitions
+// only when a scenario advances feedback.m_In, independently of OnSetSend().
+struct Packet {
+  std::array<std::optional<int>, 2> drag{};
+  std::array<std::optional<std::array<double, 7>>, 2> position{};
+} staging;
+std::vector<Packet> sent;
+bool clear_ok=true, stage_ok=true;
+bool OnClearSet() {
+  if (!clear_ok) return false;
+  staging = {};
+  return true;
+}
+bool OnSetDragSpace_A(int mode){staging.drag[0]=mode;return stage_ok;}
+bool OnSetDragSpace_B(int mode){staging.drag[1]=mode;return stage_ok;}
+bool set_position(size_t side, double* q) {
+  auto& dst = staging.position[side].emplace();
+  std::copy_n(q, 7, dst.begin());
+  return stage_ok;
+}
+bool OnSetJointCmdPos_A(double* q){++arm_a;return set_position(0,q);}
+bool OnSetJointCmdPos_B(double* q){++arm_b;return set_position(1,q);}
+bool OnSetSend(){
+  if(!send_ok) return false;
+  assert(!(staging.drag[0] || staging.drag[1]) ||
+         !(staging.position[0] || staging.position[1]));
+  sent.push_back(staging);
+  return true;
+}
 #define FAKE(name) bool name(...){return true;}
 FAKE(LOADMvCfg) FAKE(FX_Robot_Init_Type) FAKE(FX_Robot_Init_Kine)
 FAKE(FX_Robot_Init_Lmt) FAKE(FX_Robot_Tool_Rmv) FAKE(FX_LOG_SWITCH) FAKE(FX_Robot_Kine_FK)
 FAKE(OnLocalLogOff) FAKE(OnLinkTo) FAKE(OnRelease) FAKE(OnClearErr_A) FAKE(OnClearErr_B)
-FAKE(OnClearSet) FAKE(OnSetTool_A) FAKE(OnSetTool_B) FAKE(OnSetTargetState_A)
+FAKE(OnSetTool_A) FAKE(OnSetTool_B) FAKE(OnSetTargetState_A)
 FAKE(OnSetTargetState_B) FAKE(OnSetJointLmt_A) FAKE(OnSetJointLmt_B) FAKE(OnSetImpType_A)
 FAKE(OnSetImpType_B) FAKE(OnSetJointKD_A) FAKE(OnSetJointKD_B)
