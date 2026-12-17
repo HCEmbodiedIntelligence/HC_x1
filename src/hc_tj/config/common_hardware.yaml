@@ -18,7 +18,8 @@ reset_interpolation_steps: 200
 reset_interpolation_ms: 10
 arm_home_tolerance_deg: 2.0
 
-# C++ 100Hz 实时环内置关节轨迹平滑器（直接订阅 /action/joint_states，零 Python 进程 / 零额外 DDS 跳数）
+# C++ 100Hz 实时环内置关节轨迹平滑器（电机本体物理安全天花板，VR 遥操与模型控制共用兜底，平时无需改动；
+# 模型推理的首帧跳变、跟踪误差、策略速度/加速度请统一在 HC-teleop-robotic/adapters/robots/<机型>/middleware.yaml 的 ros.intervention 中配置）
 command_smoothing:
   enabled: true
   input_topic: /action/joint_states
