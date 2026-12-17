@@ -7,12 +7,12 @@ auto_home_on_start: true
 arm_home_velocity_deg_s: 35.0
 
 left_arm:
-  rest_j_pos: [2.081814, -0.524416, -1.754554, -1.935924, 0.261667, 0.184824, -0.002703]
+  rest_j_pos: [1.074573, -0.364084, -1.290048, -2.183085, 0.562646, -0.203907, -0.322579]
   tool_kine: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
   tool_dyn: [0.653, 34.838, 10.926, 99.589, 0.001, 0.0, 0.0, 0.001, 0.0, 0.001]
 
 right_arm:
-  rest_j_pos: [-2.081572, -0.524584, 1.754392, -1.935930, -0.261666, 0.184824, 0.002703]
+  rest_j_pos: [-1.074573, -0.364084, 1.290048, -2.183085, -0.562646, -0.203907, 0.322579]
   tool_kine: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
   tool_dyn: [0.657, 29.293, -2.917, 92.227, 0.001, 0.0, 0.0, 0.002, 0.0, 0.005]
 
@@ -28,13 +28,15 @@ waist:
       joints: [JGJ_Joint, QGJ_Joint, YGJ_Joint]
       redis_key_command: body_flex_move
       redis_key_status: body_flex_status
-      joint_limits_lower_deg: [-45.0, 20.0, -55.0]
-      joint_limits_upper_deg: [0.0, 95.0, 5.0]
+      # 与 x1l.urdf 限位一致: [-1.1344, -0.7854, -1.9023] ~ [0.6632, 2.4084, 1.1693] rad
+      joint_limits_lower_deg: [-65.0, -45.0, -109.0]
+      joint_limits_upper_deg: [38.0, 138.0, 67.0]
       rest_j_pos: [-0.45, 0.90, -0.45]
     - name: body_twist
       joints: [QG_Joint]
       redis_key_command: body_twist_move
       redis_key_status: body_twist_status
-      joint_limits_lower_deg: [-35.0]
-      joint_limits_upper_deg: [35.0]
+      # 与 x1l.urdf 限位一致: [-1.7452, 3.3159] rad
+      joint_limits_lower_deg: [-100.0]
+      joint_limits_upper_deg: [190.0]
       rest_j_pos: [0.0]

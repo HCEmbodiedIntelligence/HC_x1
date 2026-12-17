@@ -313,6 +313,7 @@ HcTjMarvinBridgeNode::~HcTjMarvinBridgeNode() {
     state_timer_.reset();
   }
   if (robot_connected_) {
+    force_exit_all_drag();
     std::lock_guard<std::mutex> lock(sdk_mutex_);
     OnRelease();
     robot_connected_ = false;
@@ -950,6 +951,10 @@ void HcTjMarvinBridgeNode::setup_ros_interfaces() {
       this->declare_parameter<std::string>("emergency_stop_topic", "/control/emergency_stop");
   const std::string base_command_topic =
       this->declare_parameter<std::string>("base_command_topic", "/action/base/command");
+  const std::string drag_command_topic =
+      this->declare_parameter<std::string>("drag_command_topic", "/control/arms/drag");
+  const std::string drag_status_topic =
+      this->declare_parameter<std::string>("drag_status_topic", "/status/arms/drag");
 
   joint_state_pub_ =
       this->create_publisher<sensor_msgs::msg::JointState>(joint_states_topic, 10);
@@ -988,6 +993,11 @@ void HcTjMarvinBridgeNode::setup_ros_interfaces() {
       base_command_topic, 10);
   hardware_ready_pub_ = this->create_publisher<std_msgs::msg::Bool>(
       hardware_ready_topic, ready_qos);
+  drag_cmd_sub_ = this->create_subscription<std_msgs::msg::String>(
+      drag_command_topic, rclcpp::QoS(10).reliable(),
+      std::bind(&HcTjMarvinBridgeNode::drag_command_callback, this, std::placeholders::_1));
+  drag_status_pub_ = this->create_publisher<std_msgs::msg::String>(
+      drag_status_topic, rclcpp::QoS(10));
   publish_hardware_ready(false);
 }
 
@@ -1022,12 +1032,286 @@ bool HcTjMarvinBridgeNode::feedback_live() {
          waist_feedback(waist);
 }
 
+bool HcTjMarvinBridgeNode::arm_drag_active(size_t side) const {
+  return side < 2 && (arm_drag_desired_[side] != 0 || last_sdk_drag_type_[side] != 0);
+}
+
+void HcTjMarvinBridgeNode::force_exit_all_drag() {
+  const bool any_active = arm_drag_active(0) || arm_drag_active(1);
+  arm_drag_desired_ = {0, 0};
+  if (!connect_arms_ || !robot_connected_ || !any_active) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(sdk_mutex_);
+  if (OnClearSet()) {
+    if (left_arm_control_enabled_) {
+      OnSetDragSpace_A(0);
+    }
+    if (right_arm_control_enabled_) {
+      OnSetDragSpace_B(0);
+    }
+    OnSetSend();
+  }
+  last_sdk_drag_type_ = {0, 0};
+}
+
+void HcTjMarvinBridgeNode::drag_command_callback(const std_msgs::msg::String::SharedPtr msg) {
+  auto arm_physically_stationary = [](const DCSS& snap, size_t s) {
+    double max_vel_deg_s = 0.0;
+    for (int j = 0; j < 7; ++j) {
+      const double v = static_cast<double>(snap.m_Out[s].m_FB_Joint_Vel[j]);
+      if (!std::isfinite(v)) return false;
+      max_vel_deg_s = std::max(max_vel_deg_s, std::abs(v));
+    }
+    // 100Hz 阻抗流式模式下 m_LowSpdFlag 恒为 0，不能用于静止判定；改用实测关节角速度 (<=15 deg/s)
+    return max_vel_deg_s <= 15.0;
+  };
+
+  auto reject = [&](const std::string& reason, const DCSS* snap = nullptr) {
+    drag_last_error_ = reason;
+    RCLCPP_WARN(this->get_logger(), "拖拽模式切换拒绝: %s", reason.c_str());
+    reconcile_and_publish_drag_status(snap, Clock::now(), true);
+  };
+
+  if (!connect_arms_ || !robot_connected_) {
+    reject("机械臂未连接，无法切换拖拽模式");
+    return;
+  }
+  if (hw_control_mode_ != "impedance") {
+    reject("当前硬件非关节阻抗模式 (control_mode!=impedance)，不支持零力拖拽");
+    return;
+  }
+  if (stopped_ || homing_ || home_failed_ || !feedback_live()) {
+    reject("硬件处于急停、回零或反馈未就绪状态，禁止切换拖拽模式");
+    return;
+  }
+
+  nlohmann::json req;
+  try {
+    req = nlohmann::json::parse(msg->data);
+  } catch (const std::exception&) {
+    reject("拖拽控制指令 JSON 格式无效");
+    return;
+  }
+  if (!req.is_object()) {
+    reject("拖拽控制指令必须为 JSON 对象");
+    return;
+  }
+
+  int drag_mode = 1;
+  if (req.contains("mode") && req["mode"].is_number_integer()) {
+    drag_mode = req["mode"].get<int>();
+    if (drag_mode < 1 || drag_mode > 1) {
+      reject("仅支持关节空间全自由度拖拽 (mode=1)");
+      return;
+    }
+  }
+
+  std::array<int, 2> next_desired = arm_drag_desired_;
+  bool touched = false;
+  if (req.contains("both") && req["both"].is_boolean()) {
+    const int val = req["both"].get<bool>() ? drag_mode : 0;
+    if (left_arm_control_enabled_) next_desired[0] = val;
+    if (right_arm_control_enabled_) next_desired[1] = val;
+    touched = true;
+  }
+  if (req.contains("left") && req["left"].is_boolean()) {
+    next_desired[0] = req["left"].get<bool>() ? drag_mode : 0;
+    touched = true;
+  }
+  if (req.contains("right") && req["right"].is_boolean()) {
+    next_desired[1] = req["right"].get<bool>() ? drag_mode : 0;
+    touched = true;
+  }
+  if (!touched) {
+    reject("未指定 left / right / both 布尔开关");
+    return;
+  }
+
+  DCSS dcss{};
+  {
+    std::lock_guard<std::mutex> lock(sdk_mutex_);
+    if (!OnGetBuf(&dcss)) {
+      reject("无法读取 Marvin DCSS 实时状态");
+      return;
+    }
+  }
+  if (!arm_status_ok(dcss, left_arm_control_enabled_, right_arm_control_enabled_,
+                     hw_control_mode_)) {
+    reject("机械臂状态异常或不在关节阻抗模式", &dcss);
+    return;
+  }
+
+  const bool ctrl_enabled[2] = {left_arm_control_enabled_, right_arm_control_enabled_};
+  const char* side_cn[2] = {"左臂", "右臂"};
+  for (size_t s = 0; s < 2; ++s) {
+    if (next_desired[s] == arm_drag_desired_[s] &&
+        next_desired[s] == dcss.m_In[s].m_DragSpType) {
+      continue;
+    }
+    if (!ctrl_enabled[s]) {
+      reject(std::string(side_cn[s]) + "当前未开启控制权限，无法切换拖拽", &dcss);
+      return;
+    }
+    const bool is_still = arm_physically_stationary(dcss, s);
+    if (next_desired[s] != 0) {
+      if (!is_still) {
+        reject(std::string(side_cn[s]) + "正在运动中，请停稳后再开启拖拽模式", &dcss);
+        return;
+      }
+    } else {
+      if (dcss.m_Out[s].m_TipDI != 0) {
+        reject(std::string("请先松开") + side_cn[s] + "末端物理按钮后再退出拖拽模式", &dcss);
+        return;
+      }
+      if (!is_still) {
+        reject(std::string(side_cn[s]) + "仍在移动中，请停稳后再退出拖拽模式", &dcss);
+        return;
+      }
+    }
+  }
+
+  const std::array<int, 2> prev_desired = arm_drag_desired_;
+  arm_drag_desired_ = next_desired;
+  drag_last_error_.clear();
+  // 清空平滑器与在途旧时间戳，确保进入/退出拖拽均零跳变
+  command_cutoff_ns_ = this->now().nanoseconds();
+  smoother_last_target_stamp_ns_ = command_cutoff_ns_;
+  clear_smoother_stream();
+
+  {
+    std::lock_guard<std::mutex> lock(sdk_mutex_);
+    if (OnClearSet()) {
+      // 注意：参照厂商 SetJointDrag / ExitDrag 实现，切换 DragSpace 时同一包内不混发 OnSetJointCmdPos
+      for (size_t s = 0; s < 2; ++s) {
+        if (!ctrl_enabled[s]) continue;
+        if (arm_drag_desired_[s] == prev_desired[s] &&
+            arm_drag_desired_[s] == dcss.m_In[s].m_DragSpType) {
+          continue;
+        }
+        if (s == 0) {
+          OnSetDragSpace_A(arm_drag_desired_[0]);
+        } else {
+          OnSetDragSpace_B(arm_drag_desired_[1]);
+        }
+      }
+      OnSetSend();
+      last_drag_reconcile_time_ = Clock::now();
+    }
+  }
+
+  RCLCPP_INFO(this->get_logger(), "已提交拖拽模式切换: 左臂=%s, 右臂=%s",
+              arm_drag_desired_[0] ? "开启(按住末端按钮可拖动)" : "关闭(正常控制)",
+              arm_drag_desired_[1] ? "开启(按住末端按钮可拖动)" : "关闭(正常控制)");
+  reconcile_and_publish_drag_status(&dcss, Clock::now(), true);
+}
+
+void HcTjMarvinBridgeNode::reconcile_and_publish_drag_status(
+    const void* dcss_ptr, Clock::time_point now, bool force_publish) {
+  if (!drag_status_pub_) {
+    return;
+  }
+  const auto* dcss = static_cast<const DCSS*>(dcss_ptr);
+  bool changed = false;
+  if (connect_arms_ && robot_connected_ && dcss != nullptr) {
+    const bool ctrl_enabled[2] = {left_arm_control_enabled_, right_arm_control_enabled_};
+    bool need_sdk_sync = false;
+    std::array<bool, 2> anchor_after_exit{{false, false}};
+    for (size_t s = 0; s < 2; ++s) {
+      const int sdk_drag = dcss->m_In[s].m_DragSpType;
+      const bool tip_btn = (dcss->m_Out[s].m_TipDI != 0);
+      double max_vel_deg_s = 0.0;
+      for (int j = 0; j < 7; ++j) {
+        const double v = static_cast<double>(dcss->m_Out[s].m_FB_Joint_Vel[j]);
+        if (std::isfinite(v)) max_vel_deg_s = std::max(max_vel_deg_s, std::abs(v));
+      }
+      const bool stationary = (max_vel_deg_s <= 15.0);
+      if (last_sdk_drag_type_[s] != 0 && sdk_drag == 0 && arm_drag_desired_[s] == 0) {
+        anchor_after_exit[s] = true;
+      }
+      if (sdk_drag != last_sdk_drag_type_[s] || tip_btn != last_tip_button_[s] ||
+          stationary != last_arm_stationary_[s]) {
+        changed = true;
+      }
+      last_sdk_drag_type_[s] = sdk_drag;
+      last_tip_button_[s] = tip_btn;
+      last_arm_stationary_[s] = stationary;
+      if (ctrl_enabled[s] && !stopped_ && !homing_ && sdk_drag != arm_drag_desired_[s]) {
+        if (arm_drag_desired_[s] != 0 || (!tip_btn && stationary)) {
+          need_sdk_sync = true;
+        }
+      }
+    }
+    if (need_sdk_sync &&
+        std::chrono::duration<double>(now - last_drag_reconcile_time_).count() >= 0.05) {
+      std::lock_guard<std::mutex> lock(sdk_mutex_);
+      if (OnClearSet()) {
+        for (size_t s = 0; s < 2; ++s) {
+          if (!ctrl_enabled[s] || dcss->m_In[s].m_DragSpType == arm_drag_desired_[s]) continue;
+          if (s == 0) {
+            OnSetDragSpace_A(arm_drag_desired_[0]);
+          } else {
+            OnSetDragSpace_B(arm_drag_desired_[1]);
+          }
+        }
+        OnSetSend();
+        last_drag_reconcile_time_ = now;
+      }
+    } else if ((anchor_after_exit[0] || anchor_after_exit[1])) {
+      // 固件确认退出拖拽 (m_DragSpType: 1 -> 0) 后，单独下发一帧当前实测位置锚定阻抗参考角
+      std::lock_guard<std::mutex> lock(sdk_mutex_);
+      if (OnClearSet()) {
+        for (size_t s = 0; s < 2; ++s) {
+          if (!ctrl_enabled[s] || !anchor_after_exit[s]) continue;
+          double cur_deg[7]{};
+          for (int j = 0; j < 7; ++j) {
+            cur_deg[j] = dcss->m_Out[s].m_FB_Joint_Pos[j];
+          }
+          if (s == 0) {
+            OnSetJointCmdPos_A(cur_deg);
+          } else {
+            OnSetJointCmdPos_B(cur_deg);
+          }
+        }
+        OnSetSend();
+      }
+    }
+  }
+
+  ++drag_status_tick_counter_;
+  if (!force_publish && !changed && (drag_status_tick_counter_ % 5 != 0)) {
+    return;
+  }
+
+  const nlohmann::json payload = {
+      {"supported", connect_arms_ && hw_control_mode_ == "impedance"},
+      {"left",
+       {{"control_enabled", left_arm_control_enabled_},
+        {"drag_enabled", arm_drag_active(0)},
+        {"desired_drag_type", arm_drag_desired_[0]},
+        {"sdk_drag_type", last_sdk_drag_type_[0]},
+        {"tip_button_pressed", last_tip_button_[0]},
+        {"stationary", last_arm_stationary_[0]}}},
+      {"right",
+       {{"control_enabled", right_arm_control_enabled_},
+        {"drag_enabled", arm_drag_active(1)},
+        {"desired_drag_type", arm_drag_desired_[1]},
+        {"sdk_drag_type", last_sdk_drag_type_[1]},
+        {"tip_button_pressed", last_tip_button_[1]},
+        {"stationary", last_arm_stationary_[1]}}},
+      {"last_error", drag_last_error_}};
+  std_msgs::msg::String out_msg;
+  out_msg.data = payload.dump();
+  drag_status_pub_->publish(out_msg);
+}
+
 void HcTjMarvinBridgeNode::block_control(const char* reason, bool broadcast) {
   const bool rising = !stopped_;
   if (homing_) home_failed_ = true;
   homing_ = false;
   stopped_ = true;
   enabled_ = false;
+  force_exit_all_drag();
   clear_smoother_stream();
   publish_hardware_ready(false);
   if (!rising) return;
@@ -1496,6 +1780,7 @@ void HcTjMarvinBridgeNode::publish_joint_states() {
   if (smoother_cfg_.enabled) {
     step_command_smoother(&dcss, msg, now);
   }
+  reconcile_and_publish_drag_status(&dcss, now, false);
 }
 
 bool HcTjMarvinBridgeNode::is_smoother_control_ready() const {
@@ -1569,8 +1854,8 @@ void HcTjMarvinBridgeNode::ingest_smoothed_target(
       const size_t side = is_left ? 0 : 1;
       ++arm_counts[side];
       if (shadow_readonly_all ||
-          (is_left && left_arm_control_enabled_) ||
-          (!is_left && right_arm_control_enabled_)) {
+          (is_left && left_arm_control_enabled_ && !arm_drag_active(0)) ||
+          (!is_left && right_arm_control_enabled_ && !arm_drag_active(1))) {
         names.push_back(name);
         positions.push_back(val);
       }
@@ -1741,8 +2026,8 @@ void HcTjMarvinBridgeNode::dispatch_smoothed_targets(
     }
   }
 
-  const bool a = connect_arms_ && left_arm_control_enabled_ && arm_counts[0] == 7;
-  const bool b = connect_arms_ && right_arm_control_enabled_ && arm_counts[1] == 7;
+  const bool a = connect_arms_ && left_arm_control_enabled_ && !arm_drag_active(0) && arm_counts[0] == 7;
+  const bool b = connect_arms_ && right_arm_control_enabled_ && !arm_drag_active(1) && arm_counts[1] == 7;
   if (!waist_control_enabled_ || waist_count != waist_deg.size()) {
     cancel_waist();
   }
@@ -1812,8 +2097,8 @@ void HcTjMarvinBridgeNode::joint_cmd_callback(const sensor_msgs::msg::JointState
     }
   }
   // 不用上次目标补齐本帧。每侧机械臂及腰部仅整组接收。
-  const bool a = left_arm_control_enabled_ && counts[0] == 7;
-  const bool b = right_arm_control_enabled_ && counts[1] == 7;
+  const bool a = left_arm_control_enabled_ && !arm_drag_active(0) && counts[0] == 7;
+  const bool b = right_arm_control_enabled_ && !arm_drag_active(1) && counts[1] == 7;
   if (waist_count != waist.size()) cancel_waist();
   if (a || b) {
     DCSS dcss{};
@@ -1838,6 +2123,11 @@ void HcTjMarvinBridgeNode::reset_service_callback(
     std_srvs::srv::Trigger::Response::SharedPtr response) {
   // 回零独占控制。普通输出必须已经显式关闭；回零产生的 ready=false
   // 会使中间件继续发送 enabled=false，这些重复的关闭不构成新的回零授权。
+  if (arm_drag_active(0) || arm_drag_active(1)) {
+    response->success = false;
+    response->message = "禁止回零：请先退出双臂拖拽模式后再回零";
+    return;
+  }
   if (enabled_ || !disable_seen_ || stopped_ || homing_ || !feedback_live() ||
       (!left_arm_control_enabled_ && !right_arm_control_enabled_ && !waist_control_enabled_) ||
       (waist_control_enabled_ && waist_cfg_.rest_j_pos_deg.empty())) {

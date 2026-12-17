@@ -19,6 +19,7 @@ waist:
   command_rate_hz: 100
   max_velocity_deg_s: 20.0
   servo_timeout_ms: 100
-  joint_limits_lower_deg: [-36.0, -24.0, -105.0]
-  joint_limits_upper_deg: [62.0, 135.0, 64.0]
+  # 与 hc_tj_robot.urdf 限位一致: [-0.6632, -0.4712, -1.9024] ~ [1.1345, 2.4085, 1.1693] rad
+  joint_limits_lower_deg: [-38.0, -27.0, -109.0]
+  joint_limits_upper_deg: [65.0, 138.0, 67.0]
   rest_j_pos: [0.5, 1.2, -0.6]

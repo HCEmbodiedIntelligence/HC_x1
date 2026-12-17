@@ -15,9 +15,10 @@
 #include "hc_tj_marvin_bridge_cpp/joint_trajectory_smoother.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/joint_state.hpp"
-#include "std_msgs/msg/float64_multi_array.hpp"
-#include "std_srvs/srv/trigger.hpp"
 #include "std_msgs/msg/bool.hpp"
+#include "std_msgs/msg/float64_multi_array.hpp"
+#include "std_msgs/msg/string.hpp"
+#include "std_srvs/srv/trigger.hpp"
 
 namespace sw::redis {
 class Redis;
@@ -114,6 +115,11 @@ class HcTjMarvinBridgeNode : public rclcpp::Node {
   void clear_smoother_stream();
   void emergency_stop_callback(const std_msgs::msg::Bool::SharedPtr msg);
   void enable_callback(const std_msgs::msg::Bool::SharedPtr msg);
+  void drag_command_callback(const std_msgs::msg::String::SharedPtr msg);
+  void reconcile_and_publish_drag_status(const void* dcss_ptr, Clock::time_point now,
+                                         bool force_publish = false);
+  bool arm_drag_active(size_t side) const;
+  void force_exit_all_drag();
   void block_control(const char* reason, bool broadcast);
   void cancel_waist();
   void set_waist_target(std::vector<double> target);
@@ -217,7 +223,17 @@ class HcTjMarvinBridgeNode : public rclcpp::Node {
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr emergency_stop_pub_;
   rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr base_stop_pub_;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr hardware_ready_pub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr drag_cmd_sub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr drag_status_pub_;
   std::atomic<bool> hardware_ready_{false};
+
+  std::array<int, 2> arm_drag_desired_{{0, 0}};
+  std::array<int, 2> last_sdk_drag_type_{{0, 0}};
+  std::array<bool, 2> last_tip_button_{{false, false}};
+  std::array<bool, 2> last_arm_stationary_{{true, true}};
+  std::string drag_last_error_;
+  Clock::time_point last_drag_reconcile_time_{};
+  uint64_t drag_status_tick_counter_{0};
 
   std::string joint_cmd_topic_{"/action/joint_states"};
   CommandSmoothingConfig smoother_cfg_{};
