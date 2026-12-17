@@ -320,10 +320,52 @@ HcTjMarvinBridgeNode::~HcTjMarvinBridgeNode() {
   }
 }
 
+namespace {
+YAML::Node merge_yaml_maps_recursive(const YAML::Node& base, const YAML::Node& override_node) {
+  if (!override_node || override_node.IsNull()) {
+    return YAML::Node(YAML::NodeType::Null);
+  }
+  if (base && base.IsMap() && override_node.IsMap()) {
+    YAML::Node result = YAML::Clone(base);
+    for (auto it = override_node.begin(); it != override_node.end(); ++it) {
+      const std::string key = it->first.as<std::string>();
+      if (key == "base_config") {
+        continue;
+      }
+      if (it->second.IsNull()) {
+        result.remove(key);
+      } else if (result[key] && result[key].IsMap() && it->second.IsMap()) {
+        result[key] = merge_yaml_maps_recursive(result[key], it->second);
+      } else {
+        result[key] = YAML::Clone(it->second);
+      }
+    }
+    return result;
+  }
+  return YAML::Clone(override_node);
+}
+
+YAML::Node load_yaml_file_with_base(const std::filesystem::path& file_path, int depth = 0) {
+  if (depth > 8) {
+    throw std::runtime_error("YAML base_config inheritance depth exceeded: " + file_path.string());
+  }
+  YAML::Node current = YAML::LoadFile(file_path.string());
+  if (!current || !current.IsMap() || !current["base_config"]) {
+    return current;
+  }
+  std::filesystem::path base_path(current["base_config"].as<std::string>());
+  if (base_path.is_relative()) {
+    base_path = (file_path.parent_path() / base_path).lexically_normal();
+  }
+  YAML::Node base_node = load_yaml_file_with_base(base_path, depth + 1);
+  return merge_yaml_maps_recursive(base_node, current);
+}
+}  // namespace
+
 void HcTjMarvinBridgeNode::load_config(const std::string& config_path) {
   const YAML::Node root = [&]() -> YAML::Node {
     try {
-      return YAML::LoadFile(config_path);
+      return load_yaml_file_with_base(std::filesystem::path(config_path));
     } catch (const std::exception& e) {
       throw std::runtime_error("Failed to load hardware config: " + config_path +
                                " error: " + e.what());

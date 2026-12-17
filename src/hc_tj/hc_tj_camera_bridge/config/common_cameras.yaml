@@ -1,0 +1,50 @@
+# ==============================================================================
+# HC_X1 公共相机压缩与外参桥接参数（X1 与 X1L 共用单一事实源）
+#
+# ROS 2 启动时按 `--params-file common_cameras.yaml --params-file cameras(_x1l).yaml`
+# 顺序加载，各机型文件只需写自身差异参数。
+# ==============================================================================
+
+camera_bridge_head:
+  ros__parameters:
+    input_topic: "/cameras/eye/color"
+    output_topic: "/observation/cameras/head/color/compressed"
+    jpeg_quality: 80
+    output_format: "jpeg"
+
+camera_bridge_head_depth:
+  ros__parameters:
+    input_topic: "/cameras/eye/depth"
+    output_topic: "/observation/cameras/head/depth/compressed"
+    png_compression: 1
+
+camera_bridge_overhead:
+  ros__parameters:
+    input_topic: "/cameras/Bfront/color"
+    output_topic: "/observation/cameras/overhead/color/compressed"
+    jpeg_quality: 80
+    output_format: "jpeg"
+
+camera_bridge_head_calibration:
+  ros__parameters:
+    input_topic: "/cameras/eye/param"
+    camera_info_topic: "/observation/cameras/head/camera_info"
+    robot_extrinsics_topic: "/observation/cameras/head/extrinsics"
+    base_frame: "base_link"
+    joint_state_topic: "/observation/joint_states"
+    publish_wrist_extrinsics: true
+    left_wrist_extrinsics_topic: "/observation/cameras/left_wrist/extrinsics"
+    right_wrist_extrinsics_topic: "/observation/cameras/right_wrist/extrinsics"
+    left_wrist_camera_frame: "left_wrist_color_optical_frame"
+    right_wrist_camera_frame: "right_wrist_color_optical_frame"
+    publish_legacy_json: false
+    publish_rate_hz: 100.0
+    color_width: 640
+    color_height: 400
+    depth_width: 640
+    depth_height: 400
+    translation_unit: "mm"
+    extrinsics_direction: "rgb_to_depth"
+    rgb_optical_frame: "eye_rgb_optical"
+    # ROS 图像光学轴 (+X 向右、+Y 向下、+Z 向前) 相对头部相机机械轴 (+X 向左、+Y 向上、+Z 向前) 绕 +Z 旋转 pi
+    head_to_depth_optical_xyz_rpy: [0.0, 0.0, 0.0, 0.0, 0.0, 3.141592653589793]

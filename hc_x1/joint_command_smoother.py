@@ -36,9 +36,9 @@ from hc_x1.command_smoothing import (
 
 
 def load_smoothing_config(path: str) -> dict:
+    from hc_x1.yaml_loader import load_yaml_with_base
     config_path = Path(path).expanduser().resolve()
-    with config_path.open(encoding="utf-8") as stream:
-        root = yaml.safe_load(stream) or {}
+    root = load_yaml_with_base(config_path)
     control = root.get("control", {})
     config = control.get("command_smoothing", {})
     if not isinstance(config, dict):

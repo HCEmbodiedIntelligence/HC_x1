@@ -180,8 +180,9 @@ def main(argv=None):
     from sensor_msgs.msg import JointState
     from std_msgs.msg import Bool
     from rclpy.qos import QoSProfile, ReliabilityPolicy
+    from hc_x1.yaml_loader import load_yaml_with_base
     config_path = args.hardware_config or (Path(get_package_share_directory('hc_tj_marvin_bridge_cpp')) / 'config/hardware_x1l.yaml')
-    config = yaml.safe_load(config_path.read_text())
+    config = load_yaml_with_base(config_path)
     readiness = Readiness(expected_joints(config, args.launch_arg))
     require_home = bool(config.get('auto_home_on_start', False) and
                         controls_motion(config, args.launch_arg))

@@ -24,6 +24,14 @@ def _build_nodes(context):
     pkg_share = get_package_share_directory("hc_tj_camera_bridge")
     config_arg = LaunchConfiguration("config_file").perform(context).strip()
     config_path = config_arg if config_arg else os.path.join(pkg_share, "config", "cameras.yaml")
+    common_config_path = os.path.join(os.path.dirname(os.path.abspath(config_path)), "common_cameras.yaml")
+    if not os.path.isfile(common_config_path):
+        common_config_path = os.path.join(pkg_share, "config", "common_cameras.yaml")
+    param_files = (
+        [common_config_path, config_path]
+        if os.path.isfile(common_config_path) and os.path.abspath(common_config_path) != os.path.abspath(config_path)
+        else [config_path]
+    )
     enable_wrist = (
         LaunchConfiguration("enable_wrist_bridges").perform(context).strip().lower()
         in {"1", "true", "yes", "on"}
@@ -44,7 +52,7 @@ def _build_nodes(context):
         executable="image_jpeg_compressor",
         name="camera_bridge_head",
         output="screen",
-        parameters=[config_path],
+        parameters=param_files,
         additional_env={
             "ROS_DOMAIN_ID": domain_id,
             "ROS_LOCALHOST_ONLY": localhost_only,
@@ -58,7 +66,7 @@ def _build_nodes(context):
         executable="depth_png_compressor",
         name="camera_bridge_head_depth",
         output="screen",
-        parameters=[config_path],
+        parameters=param_files,
         additional_env={
             "ROS_DOMAIN_ID": domain_id,
             "ROS_LOCALHOST_ONLY": localhost_only,
@@ -74,7 +82,7 @@ def _build_nodes(context):
         executable="image_jpeg_compressor",
         name="camera_bridge_overhead",
         output="screen",
-        parameters=[config_path],
+        parameters=param_files,
         additional_env={
             "ROS_DOMAIN_ID": domain_id,
             "ROS_LOCALHOST_ONLY": localhost_only,
@@ -86,7 +94,7 @@ def _build_nodes(context):
         executable="camera_calibration_json_bridge",
         name="camera_bridge_head_calibration",
         output="screen",
-        parameters=[config_path],
+        parameters=param_files,
         additional_env={
             "ROS_DOMAIN_ID": domain_id,
             "ROS_LOCALHOST_ONLY": localhost_only,
@@ -139,7 +147,7 @@ def _build_nodes(context):
                     executable=exe,
                     name=name,
                     output="screen",
-                    parameters=[config_path],
+                    parameters=param_files,
                     additional_env={
                         "ROS_DOMAIN_ID": domain_id,
                         "ROS_LOCALHOST_ONLY": localhost_only,
@@ -156,7 +164,7 @@ def _build_nodes(context):
                         executable="depth_png_compressor",
                         name=name,
                         output="screen",
-                        parameters=[config_path],
+                        parameters=param_files,
                         additional_env={
                             "ROS_DOMAIN_ID": domain_id,
                             "ROS_LOCALHOST_ONLY": localhost_only,

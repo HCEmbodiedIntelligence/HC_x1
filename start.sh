@@ -218,6 +218,7 @@ if [[ "${ENABLE_HANDS}" == true ]]; then
 fi
 
 HARDWARE_CFG="${PROJECT_ROOT}/install/hc_tj_marvin_bridge_cpp/share/hc_tj_marvin_bridge_cpp/config/hardware_x1l.yaml"
+COMMON_CAMERA_CFG="${PROJECT_ROOT}/install/hc_tj_camera_bridge/share/hc_tj_camera_bridge/config/common_cameras.yaml"
 CAMERA_CFG="${PROJECT_ROOT}/install/hc_tj_camera_bridge/share/hc_tj_camera_bridge/config/cameras_x1l.yaml"
 
 NORMALIZED_ARGS=(
@@ -239,7 +240,7 @@ MEDIA_TASKSET=()
 _SHARED_COMMON_ENV=""
 for _cand_env in \
   "${PROJECT_ROOT}/../HC-teleop-robotic/tools/runtime/common_env.sh" \
-  "/home/niic/HC-teleop-robotic/tools/runtime/common_env.sh"; do
+  "${HOME}/HC-teleop-robotic/tools/runtime/common_env.sh"; do
   if [[ -f "${_cand_env}" ]]; then
     _SHARED_COMMON_ENV="${_cand_env}"
     break
@@ -316,11 +317,11 @@ if [[ "${ENABLE_HANDS}" == true ]]; then
   PIDS+=("$!")
 fi
 
-CPP_SMOOTHER_ENABLED="$(/usr/bin/python3 - "${HARDWARE_CFG}" <<'PY'
-import sys, yaml
+CPP_SMOOTHER_ENABLED="$(PYTHONPATH="${PROJECT_ROOT}" /usr/bin/python3 - "${HARDWARE_CFG}" <<'PY'
+import sys
+from hc_x1.yaml_loader import load_yaml_with_base
 try:
-    with open(sys.argv[1], "r", encoding="utf-8") as f:
-        cfg = yaml.safe_load(f) or {}
+    cfg = load_yaml_with_base(sys.argv[1])
     sm = cfg.get("command_smoothing")
     enabled = True if sm is None else bool(sm.get("enabled", True))
 except Exception:
@@ -396,9 +397,14 @@ if [[ "${ENABLE_CAMERA}" == true ]]; then
         export CYCLONEDDS_URI="$3"
       fi
       unset FASTRTPS_DEFAULT_PROFILES_FILE FASTDDS_DEFAULT_PROFILES_FILE
-      exec "$1/install/hc_tj_camera_bridge/lib/hc_tj_camera_bridge/$6" \
-        --ros-args -r "__node:=$4" --params-file "$5"
-    ' _ "${PROJECT_ROOT}" "${HC_X1L_CAMERA_DOMAIN_ID}" "${HC_X1L_CYCLONEDDS_URI}" "${node}" "${CAMERA_CFG}" "${bin_name}" \
+      if [[ -f "$7" ]]; then
+        exec "$1/install/hc_tj_camera_bridge/lib/hc_tj_camera_bridge/$6" \
+          --ros-args -r "__node:=$4" --params-file "$7" --params-file "$5"
+      else
+        exec "$1/install/hc_tj_camera_bridge/lib/hc_tj_camera_bridge/$6" \
+          --ros-args -r "__node:=$4" --params-file "$5"
+      fi
+    ' _ "${PROJECT_ROOT}" "${HC_X1L_CAMERA_DOMAIN_ID}" "${HC_X1L_CYCLONEDDS_URI}" "${node}" "${CAMERA_CFG}" "${bin_name}" "${COMMON_CAMERA_CFG}" \
       >"${LOG_DIR}/${node}.log" 2>&1 &
     PIDS+=("$!")
   done
@@ -443,8 +449,12 @@ if [[ "${ENABLE_CAMERA}" == true ]]; then
   PIDS+=("$!")
 
   log "启动 X1L 相机内外参桥接 (Domain ${ROS_DOMAIN_ID})..."
+  CALIB_PARAM_ARGS=(--params-file "${CAMERA_CFG}")
+  if [[ -f "${COMMON_CAMERA_CFG}" ]]; then
+    CALIB_PARAM_ARGS=(--params-file "${COMMON_CAMERA_CFG}" --params-file "${CAMERA_CFG}")
+  fi
   setsid env RMW_FASTRTPS_PUBLICATION_MODE=SYNCHRONOUS "${SUPPORT_TASKSET[@]}" "${CAM_NICE_PREFIX[@]}" "${PROJECT_ROOT}/install/hc_tj_camera_bridge/lib/hc_tj_camera_bridge/camera_calibration_json_bridge" \
-    --ros-args -r __node:=camera_bridge_head_calibration --params-file "${CAMERA_CFG}" \
+    --ros-args -r __node:=camera_bridge_head_calibration "${CALIB_PARAM_ARGS[@]}" \
     >"${LOG_DIR}/camera_calibration.log" 2>&1 &
   PIDS+=("$!")
 fi

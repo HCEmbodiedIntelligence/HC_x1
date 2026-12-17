@@ -1,0 +1,83 @@
+# ==============================================================================
+# HC_X1 公共硬件驱动基础配置（X1 与 X1L 共用单一事实源）
+#
+# 机型专属配置文件（hardware.yaml / hardware_x1l.yaml）通过 `base_config: common_hardware.yaml`
+# 继承本文件，只需填写各机型差异项（如回零角 rest_j_pos、3 轴/4 轴腰部协议、负载动力学参数）。
+# ==============================================================================
+
+marvin_sdk_path: vendor/marvin
+robot_ip: [192, 168, 3, 190]
+
+# position: 位置跟随 | impedance: 关节阻抗
+control_mode: impedance
+joint_vel_ratio: 100
+joint_acc_ratio: 100
+
+control_rate_hz: 100
+reset_interpolation_steps: 200
+reset_interpolation_ms: 10
+arm_home_tolerance_deg: 2.0
+
+# C++ 100Hz 实时环内置关节轨迹平滑器（直接订阅 /action/joint_states，零 Python 进程 / 零额外 DDS 跳数）
+command_smoothing:
+  enabled: true
+  input_topic: /action/joint_states
+  time_constant: 0.03
+  max_velocity: 2.5
+  max_acceleration: 12.0
+  deadband: 0.0008
+  braking_damping: 0.9
+  input_timeout: 0.15
+  input_stop_timeout: 0.35
+  feedback_resync_threshold: 0.5
+  max_input_publishers: 1
+
+# SDK Arm A = 左臂, Arm B = 右臂
+left_arm:
+  sdk_arm: A
+  arm_joints:
+    - Joint1_L
+    - Joint2_L
+    - Joint3_L
+    - Joint4_L
+    - Joint5_L
+    - Joint6_L
+    - Joint7_L
+
+right_arm:
+  sdk_arm: B
+  arm_joints:
+    - Joint1_R
+    - Joint2_R
+    - Joint3_R
+    - Joint4_R
+    - Joint5_R
+    - Joint6_R
+    - Joint7_R
+
+# 腰部公共 Redis 连接与超时/容差参数
+waist:
+  redis_host: 127.0.0.1
+  redis_port: 6379
+  status_in_degrees: true
+  cmd_timeout_sec: 0.25
+  state_timeout_sec: 0.5
+  home_timeout_sec: 20.0
+  home_tolerance_deg: 0.5
+
+# joint_states 双臂部分顺序（与 URDF / controller_v23 一致，先右臂后左臂）
+all_joint_names:
+  - Joint1_R
+  - Joint2_R
+  - Joint3_R
+  - Joint4_R
+  - Joint5_R
+  - Joint6_R
+  - Joint7_R
+  - Joint1_L
+  - Joint2_L
+  - Joint3_L
+  - Joint4_L
+  - Joint5_L
+  - Joint6_L
+  - Joint7_L
