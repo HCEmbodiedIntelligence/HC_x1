@@ -76,13 +76,7 @@ void HcTjMarvinBridgeNode::update_arm_diag_snapshot(const MarvinFeedback& feedba
     diag.cur_state = static_cast<int>(dcss.m_State[s].m_CurState);
     diag.err_code = static_cast<int>(dcss.m_State[s].m_ERRCode);
     diag.imp_type = static_cast<int>(dcss.m_In[s].m_ImpType);
-#ifdef HC_TJ_MARVIN_SDK_100343
-    for (size_t j = 0; j < 7; ++j) {
-      diag.servo_errs[j] = static_cast<int>(dcss.m_Out[s].m_Joint_Servo_Err_Code[j]);
-    }
-#else
     diag.servo_errs.fill(0);
-#endif
   }
 }
 
