@@ -33,7 +33,12 @@ def test_startup_home_config_and_safety_guards(config):
     assert yaml.safe_load(config.read_text()).get("auto_home_on_start") is expected_auto_home
     source = bridge_source()
     assert ".detach()" not in source
-    assert "OnClearErr_" not in source
+    node_cpp = (BRIDGE / "src/hc_tj_marvin_bridge_node.cpp").read_text()
+    connect_body = node_cpp.split("bool HcTjMarvinBridgeNode::connect_robot()", 1)[1].split(
+        "bool HcTjMarvinBridgeNode::setup_control_mode()", 1
+    )[0]
+    assert "OnClearErr_" not in connect_body
+    assert "clear_errors_callback" not in connect_body
 
 
 @pytest.fixture(scope="module")
@@ -59,7 +64,8 @@ def harness():
 
 @pytest.mark.parametrize("config", CONFIGS, ids=lambda path: path.stem)
 @pytest.mark.parametrize("force_python", [False, True], ids=["cpp", "python"])
-@pytest.mark.parametrize("case", ["startup", "startup_auto_home", "enable", "stop", "physical", "fault", "nan",
+@pytest.mark.parametrize("case", ["startup", "startup_auto_home", "enable", "stop", "physical", "fault",
+                                  "clear_fault_recover", "clear_fault_sticky_emcy", "nan",
                                   "stale", "missing", "channel", "target_loss", "timeout",
                                   "reset_stop", "reset_fault", "reset_timeout", "reset_success",
                                   "readonly", "frozen_arm", "failed_send",

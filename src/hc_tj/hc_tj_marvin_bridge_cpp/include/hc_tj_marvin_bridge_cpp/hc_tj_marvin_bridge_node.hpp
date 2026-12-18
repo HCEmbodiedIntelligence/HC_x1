@@ -122,6 +122,9 @@ class HcTjMarvinBridgeNode : public rclcpp::Node {
   void emergency_stop_callback(const std_msgs::msg::Bool::SharedPtr msg);
   void enable_callback(const std_msgs::msg::Bool::SharedPtr msg);
   void drag_command_callback(const std_msgs::msg::String::SharedPtr msg);
+  void clear_errors_callback(const std_msgs::msg::String::SharedPtr msg);
+  void update_arm_diag_snapshot(const MarvinFeedback& feedback);
+  void bridge_sleep_ms(int ms) const;
   bool observe_drag_feedback(const MarvinFeedback& feedback);
   bool reconcile_drag(const MarvinFeedback& feedback, Clock::time_point now);
   void publish_drag_status(bool force);
@@ -232,8 +235,21 @@ class HcTjMarvinBridgeNode : public rclcpp::Node {
   rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr base_stop_pub_;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr hardware_ready_pub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr drag_cmd_sub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr clear_err_cmd_sub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr drag_status_pub_;
   std::atomic<bool> hardware_ready_{false};
+
+  struct ArmDiagSnapshot {
+    bool valid{false};
+    int cur_state{-1};
+    int err_code{0};
+    int imp_type{0};
+    std::array<int, 7> servo_errs{};
+  };
+  std::array<ArmDiagSnapshot, 2> arm_diag_{};
+  uint64_t clear_err_seq_{0};
+  bool clear_err_last_ok_{true};
+  std::string clear_err_last_msg_;
 
   struct ArmDragState {
     int desired{0};

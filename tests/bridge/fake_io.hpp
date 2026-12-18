@@ -97,7 +97,7 @@ struct Redis {
 using FX_INT32L = int;
 using FX_DOUBLE = double;
 using Matrix4 = double[4][4];
-enum {FX_TRUE=1, ARM_STATE_POSITION=1, ARM_STATE_TORQ=3, ARM_IMP_JOINT=1, ARM_ERR_Emcy=13};
+enum {FX_TRUE=1, ARM_STATE_IDLE=0, ARM_STATE_POSITION=1, ARM_STATE_TORQ=3, ARM_STATE_ERROR=100, ARM_IMP_JOINT=1, ARM_ERR_Emcy=13};
 struct DCSS {
   struct {int m_ERRCode{},m_CurState{ARM_STATE_TORQ};} m_State[2];
   struct {int m_ImpType{1},m_DragSpType{};} m_In[2];
@@ -118,11 +118,39 @@ struct Packet {
 } staging;
 std::vector<Packet> sent;
 bool clear_ok=true, stage_ok=true;
+bool sticky_err[2]{false, false};
+int clear_calls[2]{0, 0};
 bool OnClearSet() {
   if (!clear_ok) return false;
   staging = {};
   return true;
 }
+bool OnClearErr_A() {
+  ++clear_calls[0];
+  if (!sticky_err[0]) {
+    feedback.m_State[0].m_ERRCode = 0;
+    if (feedback.m_State[0].m_CurState == ARM_STATE_ERROR) feedback.m_State[0].m_CurState = ARM_STATE_IDLE;
+  }
+  return true;
+}
+bool OnClearErr_B() {
+  ++clear_calls[1];
+  if (!sticky_err[1]) {
+    feedback.m_State[1].m_ERRCode = 0;
+    if (feedback.m_State[1].m_CurState == ARM_STATE_ERROR) feedback.m_State[1].m_CurState = ARM_STATE_IDLE;
+  }
+  return true;
+}
+bool OnSetTargetState_A(int st) {
+  if (!sticky_err[0] && feedback.m_State[0].m_ERRCode == 0) feedback.m_State[0].m_CurState = st;
+  return true;
+}
+bool OnSetTargetState_B(int st) {
+  if (!sticky_err[1] && feedback.m_State[1].m_ERRCode == 0) feedback.m_State[1].m_CurState = st;
+  return true;
+}
+bool OnSetImpType_A(int t) { feedback.m_In[0].m_ImpType = t; return true; }
+bool OnSetImpType_B(int t) { feedback.m_In[1].m_ImpType = t; return true; }
 bool OnSetDragSpace_A(int mode){staging.drag[0]=mode;return stage_ok;}
 bool OnSetDragSpace_B(int mode){staging.drag[1]=mode;return stage_ok;}
 bool set_position(size_t side, double* q) {
@@ -142,7 +170,6 @@ bool OnSetSend(){
 #define FAKE(name) bool name(...){return true;}
 FAKE(LOADMvCfg) FAKE(FX_Robot_Init_Type) FAKE(FX_Robot_Init_Kine)
 FAKE(FX_Robot_Init_Lmt) FAKE(FX_Robot_Tool_Rmv) FAKE(FX_LOG_SWITCH) FAKE(FX_Robot_Kine_FK)
-FAKE(OnLocalLogOff) FAKE(OnLinkTo) FAKE(OnRelease) FAKE(OnClearErr_A) FAKE(OnClearErr_B)
-FAKE(OnSetTool_A) FAKE(OnSetTool_B) FAKE(OnSetTargetState_A)
-FAKE(OnSetTargetState_B) FAKE(OnSetJointLmt_A) FAKE(OnSetJointLmt_B) FAKE(OnSetImpType_A)
-FAKE(OnSetImpType_B) FAKE(OnSetJointKD_A) FAKE(OnSetJointKD_B)
+FAKE(OnLocalLogOff) FAKE(OnLinkTo) FAKE(OnRelease)
+FAKE(OnSetTool_A) FAKE(OnSetTool_B)
+FAKE(OnSetJointLmt_A) FAKE(OnSetJointLmt_B) FAKE(OnSetJointKD_A) FAKE(OnSetJointKD_B)

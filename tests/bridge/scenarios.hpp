@@ -121,6 +121,37 @@ int main(int argc, char** argv) {
     tick();assert(!ready());feedback.m_State[1].m_ERRCode=0;
     tick();assert(!ready());stop(false);tick();assert(ready());return 0;
   }
+  if(test=="clear_fault_recover"){
+    feedback.m_State[1].m_ERRCode=2;feedback.m_State[1].m_CurState=ARM_STATE_ERROR;
+    feedback.m_Out[1].m_FB_Joint_Pos[0]=12.5;
+    tick();assert(!ready());
+    auto fault_st=nlohmann::json::parse(n.drag_status_pub_->sent.back().data);
+    assert(fault_st["any_fault"].get<bool>());
+    assert(fault_st["right"]["err_code"].get<int>()==2);
+    assert(fault_st["right"]["has_error"].get<bool>());
+    auto req=std::make_shared<std_msgs::msg::String>();
+    req->data=R"({"side":"right"})";
+    n.clear_errors_callback(req);
+    assert(clear_calls[0]==0 && clear_calls[1]==1);
+    auto ok_st=nlohmann::json::parse(n.drag_status_pub_->sent.back().data);
+    assert(ok_st["clear_seq"].get<uint64_t>()==1 && ok_st["clear_ok"].get<bool>());
+    assert(!ok_st["any_fault"].get<bool>());
+    assert(ok_st["right"]["cur_state"].get<int>()==ARM_STATE_TORQ);
+    assert(arm_b>0);
+    tick();assert(!ready());
+    stop(false);tick();assert(ready());return 0;
+  }
+  if(test=="clear_fault_sticky_emcy"){
+    feedback.m_State[1].m_ERRCode=ARM_ERR_Emcy;sticky_err[1]=true;
+    tick();assert(!ready());
+    auto req=std::make_shared<std_msgs::msg::String>();
+    req->data=R"({"side":"both"})";
+    n.clear_errors_callback(req);
+    auto st=nlohmann::json::parse(n.drag_status_pub_->sent.back().data);
+    assert(st["clear_seq"].get<uint64_t>()==1 && !st["clear_ok"].get<bool>());
+    assert(st["any_fault"].get<bool>());
+    stop(false);tick();assert(!ready());return 0;
+  }
   if(test=="stale" || test=="channel"){
     const auto count=n.joint_state_pub_->sent.size();
     std::this_thread::sleep_for(61ms);if(test=="channel")update(true);

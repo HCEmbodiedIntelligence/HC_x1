@@ -64,6 +64,28 @@ void sleep_ms(int ms) {
 }
 }  // namespace
 
+void HcTjMarvinBridgeNode::bridge_sleep_ms(int ms) const {
+  sleep_ms(ms);
+}
+
+void HcTjMarvinBridgeNode::update_arm_diag_snapshot(const MarvinFeedback& feedback) {
+  const auto& dcss = feedback.state;
+  for (size_t s = 0; s < arm_diag_.size(); ++s) {
+    auto& diag = arm_diag_[s];
+    diag.valid = true;
+    diag.cur_state = static_cast<int>(dcss.m_State[s].m_CurState);
+    diag.err_code = static_cast<int>(dcss.m_State[s].m_ERRCode);
+    diag.imp_type = static_cast<int>(dcss.m_In[s].m_ImpType);
+#ifdef HC_TJ_MARVIN_SDK_100343
+    for (size_t j = 0; j < 7; ++j) {
+      diag.servo_errs[j] = static_cast<int>(dcss.m_Out[s].m_Joint_Servo_Err_Code[j]);
+    }
+#else
+    diag.servo_errs.fill(0);
+#endif
+  }
+}
+
 HcTjMarvinBridgeNode::HcTjMarvinBridgeNode(const std::string& config_path)
     : Node("hc_tj_marvin_bridge") {
   std::string resolved_config = config_path;
@@ -250,9 +272,14 @@ bool HcTjMarvinBridgeNode::connect_robot() {
   sleep_ms(200);
   const bool any_arm_control =
       left_arm_control_enabled_ || right_arm_control_enabled_;
-  DCSS initial{};
-  if (!OnGetBuf(&initial) || !arm_status_ok(initial, left_arm_control_enabled_,
-                                           right_arm_control_enabled_, hw_control_mode_, false)) {
+  MarvinFeedback initial_fb{};
+  const bool got_initial = OnGetBuf(&initial_fb.state);
+  if (got_initial) {
+    update_arm_diag_snapshot(initial_fb);
+  }
+  const auto& initial = initial_fb.state;
+  if (!got_initial || !arm_status_ok(initial, left_arm_control_enabled_,
+                                     right_arm_control_enabled_, hw_control_mode_, false)) {
     RCLCPP_ERROR(this->get_logger(), "Marvin 启动反馈异常，禁止自动清错和切换模式");
     OnRelease();
     return false;
@@ -409,10 +436,13 @@ bool HcTjMarvinBridgeNode::verify_control_mode() {
     sleep_ms(kArmModeVerifyIntervalMs);
   }
 
-  DCSS dcss{};
+  MarvinFeedback mode_fb{};
+  auto& dcss = mode_fb.state;
   {
     std::lock_guard<std::mutex> lock(sdk_mutex_);
-    OnGetBuf(&dcss);
+    if (OnGetBuf(&dcss)) {
+      update_arm_diag_snapshot(mode_fb);
+    }
   }
   RCLCPP_ERROR(this->get_logger(),
                "控制模式验证失败：A(ERR=%d, State=%d, ImpType=%d)，"
@@ -453,6 +483,8 @@ void HcTjMarvinBridgeNode::setup_ros_interfaces() {
       this->declare_parameter<std::string>("base_command_topic", "/action/base/command");
   const std::string drag_command_topic =
       this->declare_parameter<std::string>("drag_command_topic", "/control/arms/drag");
+  const std::string clear_errors_topic =
+      this->declare_parameter<std::string>("clear_errors_topic", "/control/arms/clear_errors");
   const std::string drag_status_topic =
       this->declare_parameter<std::string>("drag_status_topic", "/status/arms/drag");
 
@@ -496,6 +528,9 @@ void HcTjMarvinBridgeNode::setup_ros_interfaces() {
   drag_cmd_sub_ = this->create_subscription<std_msgs::msg::String>(
       drag_command_topic, rclcpp::QoS(10).reliable(),
       std::bind(&HcTjMarvinBridgeNode::drag_command_callback, this, std::placeholders::_1));
+  clear_err_cmd_sub_ = this->create_subscription<std_msgs::msg::String>(
+      clear_errors_topic, rclcpp::QoS(10).reliable(),
+      std::bind(&HcTjMarvinBridgeNode::clear_errors_callback, this, std::placeholders::_1));
   drag_status_pub_ = this->create_publisher<std_msgs::msg::String>(
       drag_status_topic, rclcpp::QoS(10));
   publish_hardware_ready(false);
@@ -622,11 +657,19 @@ void HcTjMarvinBridgeNode::publish_joint_states() {
   std::array<std::array<double, 7>, 2> joint_positions_deg{};
   std::array<std::array<double, 6>, 2> cartesian_wrenches{};
   const auto now = Clock::now();
+  bool drag_changed = false;
   if (connect_arms_) {
-    if (!robot_connected_ || !OnGetBuf(&dcss) ||
+    const bool got_buf = robot_connected_ && OnGetBuf(&dcss);
+    if (got_buf) {
+      update_arm_diag_snapshot(feedback);
+      drag_changed = observe_drag_feedback(feedback);
+    }
+    if (!got_buf ||
         !arm_status_ok(dcss, left_arm_control_enabled_, right_arm_control_enabled_, hw_control_mode_)) {
+      const bool was_ok = feedback_ok_;
       feedback_ok_ = false;
       block_control("机械臂急停、故障、模式错误或无有效反馈", true);
+      publish_drag_status(was_ok || drag_changed);
       return;
     }
     for (int arm = 0; arm < 2; ++arm) {
@@ -700,7 +743,6 @@ void HcTjMarvinBridgeNode::publish_joint_states() {
   }
 
   joint_state_pub_->publish(msg);
-  const bool drag_changed = connect_arms_ && observe_drag_feedback(feedback);
   const bool dragging = arm_drag_active(0) || arm_drag_active(1);
   if (homing_ && dragging) {
     block_control("回零期间检测到拖拽模式", true);
