@@ -132,7 +132,9 @@ class StartupCheckTests(unittest.TestCase):
         (root / 'start.sh').write_text(script)
         (root / 'install/setup.bash').write_text('')
         for helper in ('scripts/x1l_ros_env.sh', 'hc_x1/__init__.py',
-                       'hc_x1/launch_config.py', 'hc_x1/yaml_loader.py'):
+                       'hc_x1/launch_config.py', 'hc_x1/yaml_loader.py',
+                       'hc_x1/process_group_guard.py', 'hc_x1/supervisor_model.py',
+                       'hc_x1/supervisor_cli.py', 'hc_x1/supervisor.py'):
             shutil.copyfile(ROOT / helper, root / helper)
         config = root / 'install/hc_tj_marvin_bridge_cpp/share/hc_tj_marvin_bridge_cpp/config'
         config.mkdir(parents=True)
