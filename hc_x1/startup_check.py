@@ -13,7 +13,7 @@ import time
 FAILURES = (
     '控制模式验证失败', '控制模式反馈验证失败', '控制模式指令提交失败',
     'Marvin 机器人连接失败', '无法连接到 Marvin 控制器',
-    'Marvin UDP 数据通道未就绪', '运动学初始化失败', '无法加载运动学配置',
+    'Marvin 启动反馈异常', '禁止自动回零', 'Marvin UDP 数据通道未就绪', '运动学初始化失败', '无法加载运动学配置',
     '运动学参数初始化失败', '腰部回零超时',
 )
 
@@ -24,6 +24,14 @@ def inspect_log(text):
     errors = [line for line in lines if any(value in line for value in FAILURES)]
     completed = any(re.search(r'(?:^|:\s*)回零完成(?:（[^\n]*）|:\s*[^\n]*)?\s*$', line) for line in lines)
     return errors, completed
+
+
+def _waist_joints(config):
+    waist = config.get('waist', {})
+    joints = list(waist.get('joints', []) or [])
+    for channel in waist.get('channels', []) or []:
+        joints.extend(channel.get('joints', []) or [])
+    return joints
 
 
 def expected_joints(config, launch_args):
@@ -42,7 +50,7 @@ def expected_joints(config, launch_args):
                 raise ValueError(f'{side}.arm_joints must contain seven joints')
             joints.extend(names)
     if enabled['waist'] and config.get('waist', {}).get('enabled', True):
-        joints.extend(config.get('waist', {}).get('joints', []))
+        joints.extend(_waist_joints(config))
     if len(set(joints)) != len(joints):
         raise ValueError('configured joint names are not unique')
     return set(joints)
@@ -68,7 +76,7 @@ def controls_motion(config, launch_args):
                     (enabled['left_arm_control'] or enabled['right_arm_control']))
     waist_control = (enabled['waist'] and enabled['waist_control'] and
                      config.get('waist', {}).get('enabled', True) and
-                     bool(config.get('waist', {}).get('joints', [])))
+                     bool(_waist_joints(config)))
     return arms_control or waist_control
 
 
@@ -154,6 +162,7 @@ def main(argv=None):
     parser.add_argument('--log', type=Path, required=True)
     parser.add_argument('--pid', type=int, action='append', default=[])
     parser.add_argument('--timeout', type=float, default=60.)
+    parser.add_argument('--hardware-config', type=Path, default=None)
     parser.add_argument('--launch-arg', action='append', default=[])
     args = parser.parse_args(argv)
     if not math.isfinite(args.timeout) or not 0 < args.timeout <= 600:
@@ -171,10 +180,11 @@ def main(argv=None):
     from sensor_msgs.msg import JointState
     from std_msgs.msg import Bool
     from rclpy.qos import QoSProfile, ReliabilityPolicy
-    config_path = Path(get_package_share_directory('hc_tj_marvin_bridge_cpp')) / 'config/hardware.yaml'
-    config = yaml.safe_load(config_path.read_text())
+    from hc_x1.yaml_loader import load_yaml_with_base
+    config_path = args.hardware_config or (Path(get_package_share_directory('hc_tj_marvin_bridge_cpp')) / 'config/hardware_x1l.yaml')
+    config = load_yaml_with_base(config_path)
     readiness = Readiness(expected_joints(config, args.launch_arg))
-    require_home = bool(config.get('auto_home_on_start', True) and
+    require_home = bool(config.get('auto_home_on_start', False) and
                         controls_motion(config, args.launch_arg))
     rclpy.init(args=[])
     node = rclpy.create_node('hc_x1_startup_check')

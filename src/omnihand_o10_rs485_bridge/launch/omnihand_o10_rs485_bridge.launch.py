@@ -6,6 +6,11 @@ from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
+    enable_control_arg = DeclareLaunchArgument(
+        "enable_control",
+        default_value="true",
+        description="Enable RS485 motor actuation (false = readonly feedback mode)",
+    )
     vr_trigger_arg = DeclareLaunchArgument(
         "enable_vr_trigger_control",
         default_value="false",
@@ -26,11 +31,24 @@ def generate_launch_description():
         default_value="30.0",
         description="Actual hand joint state publish rate in Hz",
     )
+    joint_command_timeout_arg = DeclareLaunchArgument(
+        "joint_command_timeout_sec",
+        default_value="0.5",
+        description="Maximum age of each hand JointState command in seconds",
+    )
+    hardware_ready_timeout_arg = DeclareLaunchArgument(
+        "hardware_ready_timeout_sec",
+        default_value="0.5",
+        description="Maximum age of the hardware ready heartbeat in seconds",
+    )
     return LaunchDescription([
+        enable_control_arg,
         vr_trigger_arg,
         vibration_feedback_arg,
         vibration_rate_arg,
         hand_joint_state_rate_arg,
+        joint_command_timeout_arg,
+        hardware_ready_timeout_arg,
         Node(
             package="omnihand_o10_rs485_bridge",
             executable="omnihand_o10_rs485_bridge_node",
@@ -43,6 +61,9 @@ def generate_launch_description():
                 "hand_device_id": 1,
                 "enable_left": True,
                 "enable_right": True,
+                "enable_control": ParameterValue(
+                    LaunchConfiguration("enable_control"), value_type=bool
+                ),
                 "enable_vibration_feedback": ParameterValue(
                     LaunchConfiguration("enable_vibration_feedback"), value_type=bool
                 ),
@@ -55,6 +76,12 @@ def generate_launch_description():
                     LaunchConfiguration("hand_joint_state_rate_hz"), value_type=float
                 ),
                 "hand_trigger_topic": "/observation/hands/triggers",
+                "joint_command_timeout_sec": ParameterValue(
+                    LaunchConfiguration("joint_command_timeout_sec"), value_type=float
+                ),
+                "hardware_ready_timeout_sec": ParameterValue(
+                    LaunchConfiguration("hardware_ready_timeout_sec"), value_type=float
+                ),
                 "ignore_placeholder_finger_cmd": True,
                 "placeholder_joint_threshold": 0.05,
                 "enable_vr_trigger_control": ParameterValue(

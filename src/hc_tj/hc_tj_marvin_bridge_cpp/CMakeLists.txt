@@ -69,6 +69,11 @@ set(HC_TJ_INCLUDES
 
 add_library(hc_tj_marvin_bridge_core STATIC
   src/hc_tj_marvin_bridge_node.cpp
+  src/marvin_config.cpp
+  src/marvin_drag.cpp
+  src/marvin_homing.cpp
+  src/marvin_joint_commands.cpp
+  src/marvin_waist.cpp
 )
 target_include_directories(hc_tj_marvin_bridge_core PUBLIC ${HC_TJ_INCLUDES})
 target_compile_definitions(hc_tj_marvin_bridge_core PRIVATE CMPL_LIN)

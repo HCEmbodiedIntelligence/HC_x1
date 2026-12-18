@@ -78,8 +78,8 @@ class ProductBoundaryTests(unittest.TestCase):
         self.assertNotIn("sensor_msgs.msg import Image", camera)
         self.assertNotIn("cv2", camera)
 
-        self.assertIn("hc_x1/control_adapter.py", launcher)
-        self.assertIn("hc_x1/camera_adapter.py", launcher)
+        self.assertIn("hc_x1/joint_command_smoother.py", launcher)
+        self.assertIn("hc_x1/camera_domain_relay.py", launcher)
 
 
 if __name__ == "__main__":

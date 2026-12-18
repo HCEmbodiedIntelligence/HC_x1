@@ -2,6 +2,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <fcntl.h>
 #include <functional>
 #include <iomanip>
 #include <limits>
@@ -11,6 +12,8 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <sys/file.h>
+#include <unistd.h>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -296,17 +299,19 @@ public:
     }
 
     auto latched_qos = rclcpp::QoS(rclcpp::KeepLast(1)).reliable().transient_local();
+    auto camera_info_qos = rclcpp::QoS(rclcpp::KeepLast(16)).reliable().transient_local();
+    auto extrinsics_qos = rclcpp::QoS(rclcpp::KeepLast(64)).reliable().durability_volatile();
     camera_info_publisher_ =
-      create_publisher<sensor_msgs::msg::CameraInfo>(camera_info_topic_, latched_qos);
+      create_publisher<sensor_msgs::msg::CameraInfo>(camera_info_topic_, camera_info_qos);
     head_extrinsics_publisher_ =
-      create_publisher<geometry_msgs::msg::TransformStamped>(robot_extrinsics_topic_, latched_qos);
+      create_publisher<geometry_msgs::msg::TransformStamped>(robot_extrinsics_topic_, extrinsics_qos);
     if (publish_wrist_extrinsics_) {
       left_wrist_extrinsics_publisher_ =
         create_publisher<geometry_msgs::msg::TransformStamped>(
-          left_wrist_extrinsics_topic_, latched_qos);
+          left_wrist_extrinsics_topic_, extrinsics_qos);
       right_wrist_extrinsics_publisher_ =
         create_publisher<geometry_msgs::msg::TransformStamped>(
-          right_wrist_extrinsics_topic_, latched_qos);
+          right_wrist_extrinsics_topic_, extrinsics_qos);
     }
 
     if (publish_legacy_json_) {
@@ -324,20 +329,20 @@ public:
 
     if (!left_wrist_camera_info_input_topic_.empty() && !left_wrist_camera_info_topic_.empty()) {
       left_wrist_camera_info_publisher_ =
-        create_publisher<sensor_msgs::msg::CameraInfo>(left_wrist_camera_info_topic_, latched_qos);
+        create_publisher<sensor_msgs::msg::CameraInfo>(left_wrist_camera_info_topic_, camera_info_qos);
       left_wrist_param_subscription_ = create_subscription<CameraParameters>(
         left_wrist_camera_info_input_topic_, input_qos,
         std::bind(&CameraCalibrationJsonBridge::on_left_wrist_parameters, this, std::placeholders::_1));
     }
     if (!right_wrist_camera_info_input_topic_.empty() && !right_wrist_camera_info_topic_.empty()) {
       right_wrist_camera_info_publisher_ =
-        create_publisher<sensor_msgs::msg::CameraInfo>(right_wrist_camera_info_topic_, latched_qos);
+        create_publisher<sensor_msgs::msg::CameraInfo>(right_wrist_camera_info_topic_, camera_info_qos);
       right_wrist_param_subscription_ = create_subscription<CameraParameters>(
         right_wrist_camera_info_input_topic_, input_qos,
         std::bind(&CameraCalibrationJsonBridge::on_right_wrist_parameters, this, std::placeholders::_1));
     }
 
-    auto joint_qos = rclcpp::QoS(rclcpp::KeepLast(10)).reliable();
+    auto joint_qos = rclcpp::QoS(rclcpp::KeepLast(64)).best_effort();
     joint_subscription_ = create_subscription<sensor_msgs::msg::JointState>(
       joint_state_topic_, joint_qos,
       std::bind(&CameraCalibrationJsonBridge::on_joint_states, this, std::placeholders::_1));
@@ -746,8 +751,10 @@ private:
       all_finite = serialized.second;
     }
 
+    bool first_info = false;
     {
       std::lock_guard<std::mutex> lock(payload_mutex_);
+      first_info = !has_camera_info_;
       cached_camera_info_ = info_msg;
       has_camera_info_ = true;
       if (publish_legacy_json_) {
@@ -759,12 +766,14 @@ private:
     if (publish_legacy_json_) {
       publish_legacy_calibration(legacy_payload);
     }
-    if (publish_robot_static_tf_) {
+    if (publish_robot_static_tf_ && first_info) {
       publish_robot_static_transforms(parameters.get());
     }
-    RCLCPP_INFO(
-      get_logger(), "Received camera calibration (%ux%u -> %s)",
-      info_msg.width, info_msg.height, camera_info_topic_.c_str());
+    if (first_info) {
+      RCLCPP_INFO(
+        get_logger(), "Received camera calibration (%ux%u -> %s)",
+        info_msg.width, info_msg.height, camera_info_topic_.c_str());
+    }
     if (publish_legacy_json_ && !all_finite) {
       RCLCPP_WARN(
         get_logger(),
@@ -776,34 +785,42 @@ private:
   {
     const sensor_msgs::msg::CameraInfo info_msg = make_camera_info_msg(
       *parameters, left_wrist_camera_frame_, wrist_color_width_, wrist_color_height_, now());
+    bool first_info = false;
     {
       std::lock_guard<std::mutex> lock(payload_mutex_);
+      first_info = !has_left_wrist_camera_info_;
       cached_left_wrist_camera_info_ = info_msg;
       has_left_wrist_camera_info_ = true;
     }
     if (left_wrist_camera_info_publisher_) {
       left_wrist_camera_info_publisher_->publish(info_msg);
     }
-    RCLCPP_INFO(
-      get_logger(), "Received left wrist camera calibration (%ux%u -> %s)",
-      info_msg.width, info_msg.height, left_wrist_camera_info_topic_.c_str());
+    if (first_info) {
+      RCLCPP_INFO(
+        get_logger(), "Received left wrist camera calibration (%ux%u -> %s)",
+        info_msg.width, info_msg.height, left_wrist_camera_info_topic_.c_str());
+    }
   }
 
   void on_right_wrist_parameters(const CameraParameters::ConstSharedPtr parameters)
   {
     const sensor_msgs::msg::CameraInfo info_msg = make_camera_info_msg(
       *parameters, right_wrist_camera_frame_, wrist_color_width_, wrist_color_height_, now());
+    bool first_info = false;
     {
       std::lock_guard<std::mutex> lock(payload_mutex_);
+      first_info = !has_right_wrist_camera_info_;
       cached_right_wrist_camera_info_ = info_msg;
       has_right_wrist_camera_info_ = true;
     }
     if (right_wrist_camera_info_publisher_) {
       right_wrist_camera_info_publisher_->publish(info_msg);
     }
-    RCLCPP_INFO(
-      get_logger(), "Received right wrist camera calibration (%ux%u -> %s)",
-      info_msg.width, info_msg.height, right_wrist_camera_info_topic_.c_str());
+    if (first_info) {
+      RCLCPP_INFO(
+        get_logger(), "Received right wrist camera calibration (%ux%u -> %s)",
+        info_msg.width, info_msg.height, right_wrist_camera_info_topic_.c_str());
+    }
   }
 
   void on_joint_states(const sensor_msgs::msg::JointState::ConstSharedPtr msg)
@@ -1075,8 +1092,20 @@ private:
 
 int main(int argc, char ** argv)
 {
-  rclcpp::init(argc, argv);
-  rclcpp::spin(std::make_shared<CameraCalibrationJsonBridge>());
+  std::shared_ptr<CameraCalibrationJsonBridge> node;
+  {
+    const int lock_fd = ::open("/tmp/hc_fastrtps_participant.lock", O_CREAT | O_RDWR, 0666);
+    if (lock_fd >= 0) {
+      (void)::flock(lock_fd, LOCK_EX);
+    }
+    rclcpp::init(argc, argv);
+    node = std::make_shared<CameraCalibrationJsonBridge>();
+    if (lock_fd >= 0) {
+      (void)::flock(lock_fd, LOCK_UN);
+      ::close(lock_fd);
+    }
+  }
+  rclcpp::spin(node);
   rclcpp::shutdown();
   return 0;
 }

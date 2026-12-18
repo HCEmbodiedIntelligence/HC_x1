@@ -2,14 +2,21 @@
 """Bridge the standard base command to Redis and publish base status."""
 
 import json
+import math
 import threading
 import time
 
 import rclpy
 from rclpy.node import Node
-from std_msgs.msg import Float64MultiArray, String
+from std_msgs.msg import Bool, Float64MultiArray, String
 
 import redis
+
+try:
+    from redis.backoff import NoBackoff
+    from redis.retry import Retry
+except ImportError:  # Older redis-py has no automatic retry policy.
+    Retry = None
 
 
 class ChassisBridgeNode(Node):
@@ -27,6 +34,7 @@ class ChassisBridgeNode(Node):
         self.declare_parameter("state_poll_interval_sec", 0.1)
         self.declare_parameter("command_interval_sec", 0.08)
         self.declare_parameter("command_timeout_sec", 0.25)
+        self.declare_parameter("hardware_ready_timeout_sec", 0.5)
         self.declare_parameter("max_vx", 0.1)
         self.declare_parameter("max_vy", 0.1)
         self.declare_parameter("max_vw", 0.2)
@@ -67,6 +75,11 @@ class ChassisBridgeNode(Node):
             .get_parameter_value()
             .double_value
         )
+        self.hardware_ready_timeout_sec = (
+            self.get_parameter("hardware_ready_timeout_sec")
+            .get_parameter_value()
+            .double_value
+        )
         self.max_vx = self.get_parameter("max_vx").get_parameter_value().double_value
         self.max_vy = self.get_parameter("max_vy").get_parameter_value().double_value
         self.max_vw = self.get_parameter("max_vw").get_parameter_value().double_value
@@ -85,13 +98,33 @@ class ChassisBridgeNode(Node):
         self.control_enabled = (
             self.get_parameter("enable_control").get_parameter_value().bool_value
         )
+        io_timeout = 0.2
+        if self.control_enabled:
+            durations = (
+                self.command_interval_sec,
+                self.command_timeout_sec,
+                self.hardware_ready_timeout_sec,
+            )
+            if not all(math.isfinite(v) and v > 0.0 for v in durations):
+                raise ValueError("Chassis intervals and timeouts must be finite and positive")
+            limits = (self.max_vx, self.max_vy, self.max_vw)
+            if not all(math.isfinite(v) and v >= 0.0 for v in limits):
+                raise ValueError("Chassis speed limits must be finite and non-negative")
+            gains = (self.linear_gain, self.angular_gain, self.lateral_gain)
+            if not all(math.isfinite(v) for v in gains):
+                raise ValueError("Chassis gains must be finite")
+            io_timeout = min(io_timeout, *durations)
 
+        # Retrying an old speed inside Redis bypasses the next authorization
+        # and freshness check. Let the command timer recompute on every attempt.
+        retry_options = {"retry": Retry(NoBackoff(), 0)} if Retry is not None else {}
         self.redis_client = redis.Redis(
             host=host,
             port=port,
             decode_responses=True,
-            socket_connect_timeout=2,
-            socket_timeout=2,
+            socket_connect_timeout=io_timeout,
+            socket_timeout=io_timeout,
+            **retry_options,
         )
         # State polling uses its own connection and thread so a slow GET cannot
         # delay the chassis command timer.
@@ -103,10 +136,10 @@ class ChassisBridgeNode(Node):
             socket_timeout=0.2,
         )
 
-        self.latest_delta_yaw = 0.0
-        self.latest_delta_pos = 0.0
-        self.latest_delta_lateral = 0.0
-        self.last_base_move_time = 0.0
+        self.hardware_enabled = False
+        self.emergency_stopped = False
+        self.last_ready_time = None
+        self._clear_target()
         self.task_id = int(time.time() * 1000) % 2_000_000_000
         self.shutting_down = False
         self.state_stop_event = threading.Event()
@@ -116,17 +149,26 @@ class ChassisBridgeNode(Node):
             String, self.chassis_state_topic, 10
         )
         if self.control_enabled:
+            self.ready_sub = self.create_subscription(
+                Bool, "/status/hardware/ready", self.hardware_ready_callback, 10
+            )
+            self.stop_sub = self.create_subscription(
+                Bool, "/control/emergency_stop", self.emergency_stop_callback, 10
+            )
+            self.enable_sub = self.create_subscription(
+                Bool, "/control/hardware/enabled", self.hardware_enable_callback, 10
+            )
             self.base_move_sub = self.create_subscription(
                 Float64MultiArray,
                 self.base_command_topic,
                 self.target_base_move_callback,
-                10,
+                1,
             )
             self.command_timer = self.create_timer(
                 self.command_interval_sec, self.command_timer_callback
             )
             self.get_logger().info(
-                f"底盘控制开启：旋转/前后/横移 <- {self.base_command_topic}"
+                f"底盘等待硬件使能，旋转/前后/横移 <- {self.base_command_topic}"
             )
         else:
             self.get_logger().info(
@@ -155,9 +197,9 @@ class ChassisBridgeNode(Node):
     def destroy_node(self) -> bool:
         self.shutting_down = True
         self.state_stop_event.set()
-        self.state_thread.join(timeout=1.0)
         if self.control_enabled:
             self.send_stop()
+        self.state_thread.join(timeout=1.0)
         return super().destroy_node()
 
     def state_poll_loop(self) -> None:
@@ -173,34 +215,83 @@ class ChassisBridgeNode(Node):
                     self.last_state_error_log_time = now
             self.state_stop_event.wait(self.state_poll_interval_sec)
 
+    def _clear_target(self) -> None:
+        self.latest_delta_yaw = 0.0
+        self.latest_delta_pos = 0.0
+        self.latest_delta_lateral = 0.0
+        self.last_base_move_time = None
+
+    def _stop_now(self) -> None:
+        self._clear_target()
+        self.send_speed(0.0, 0.0, 0.0)
+
+    def _ready(self, now: float) -> bool:
+        return (
+            self.last_ready_time is not None
+            and now - self.last_ready_time <= self.hardware_ready_timeout_sec
+        )
+
+    def _can_move(self, now: float) -> bool:
+        return (
+            self.control_enabled
+            and self.hardware_enabled
+            and not self.emergency_stopped
+            and not self.shutting_down
+            and self._ready(now)
+        )
+
+    def hardware_ready_callback(self, msg: Bool) -> None:
+        now = time.monotonic()
+        if self.last_ready_time is not None and (not msg.data or not self._ready(now)):
+            self._stop_now()
+        self.last_ready_time = now if msg.data else None
+
+    def emergency_stop_callback(self, msg: Bool) -> None:
+        self.emergency_stopped = msg.data
+        if self.emergency_stopped:
+            self.hardware_enabled = False
+            self._stop_now()
+
+    def hardware_enable_callback(self, msg: Bool) -> None:
+        # Enable and stop reset can arrive in either order. Neither restores a target.
+        self.hardware_enabled = msg.data
+        if not self.hardware_enabled:
+            self._stop_now()
+
     def target_base_move_callback(self, msg: Float64MultiArray) -> None:
-        if len(msg.data) < 2:
+        now = time.monotonic()
+        if not self._can_move(now):
             return
-        self.latest_delta_yaw = float(msg.data[0])
-        self.latest_delta_pos = float(msg.data[1])
-        self.latest_delta_lateral = float(msg.data[2]) if len(msg.data) >= 3 else 0.0
-        self.last_base_move_time = time.monotonic()
+        try:
+            data = msg.data
+            if len(data) not in (2, 3) or not all(math.isfinite(v) for v in data):
+                raise ValueError("invalid chassis command")
+            yaw, forward = float(data[0]), float(data[1])
+            lateral = float(data[2]) if len(data) == 3 else 0.0
+        except (TypeError, ValueError, OverflowError):
+            self._stop_now()
+            return
+        self.latest_delta_yaw = yaw
+        self.latest_delta_pos = forward
+        self.latest_delta_lateral = lateral
+        self.last_base_move_time = now
 
     def clip(self, value: float, limit: float) -> float:
         return max(-limit, min(limit, value))
 
     def compute_velocity(self) -> tuple[float, float, float]:
         now = time.monotonic()
-        base_active = now - self.last_base_move_time <= self.command_timeout_sec
-        if not base_active:
+        if (
+            not self._can_move(now)
+            or self.last_base_move_time is None
+            or now - self.last_base_move_time > self.command_timeout_sec
+        ):
+            self._clear_target()
             return 0.0, 0.0, 0.0
 
-        vx = (
-            self.clip(self.latest_delta_pos * self.linear_gain, self.max_vx)
-            if base_active
-            else 0.0
-        )
+        vx = self.clip(self.latest_delta_pos * self.linear_gain, self.max_vx)
         vy = self.clip(self.latest_delta_lateral * self.lateral_gain, self.max_vy)
-        vw = (
-            self.clip(self.latest_delta_yaw * self.angular_gain, self.max_vw)
-            if base_active
-            else 0.0
-        )
+        vw = self.clip(self.latest_delta_yaw * self.angular_gain, self.max_vw)
         return vx, vy, vw
 
     def send_speed(self, vx: float, vy: float, vw: float) -> None:

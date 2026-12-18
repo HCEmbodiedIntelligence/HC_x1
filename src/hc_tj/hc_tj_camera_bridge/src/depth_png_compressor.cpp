@@ -16,6 +16,8 @@
 #include <sensor_msgs/msg/compressed_image.hpp>
 #include <sensor_msgs/msg/image.hpp>
 
+#include "camera_clock_sync.hpp"
+
 namespace {
 
 inline void write_be32(uint8_t * dst, uint32_t value) noexcept
@@ -58,7 +60,10 @@ class DepthPngCompressor : public rclcpp::Node
 {
 public:
   DepthPngCompressor()
-  : Node("depth_png_compressor")
+  : Node("depth_png_compressor"),
+    clock_sync_{
+      declare_parameter<std::string>("sync_clock_key", ""),
+      declare_parameter<bool>("sync_clock_leader", false)}
   {
     const auto input_topic = declare_parameter<std::string>(
       "input_topic", "/cameras/eye/depth");
@@ -67,6 +72,8 @@ public:
     png_compression_ = std::clamp(
       static_cast<int>(declare_parameter<int>("png_compression", 1)), 0, 12);
     use_sub_filter_ = declare_parameter<bool>("png_filter_sub", true);
+    output_frame_id_ = declare_parameter<std::string>("output_frame_id", "");
+    normalize_stamp_ = declare_parameter<bool>("normalize_stamp", true);
 
     if (png_compression_ > 0) {
       compressor_ = libdeflate_alloc_compressor(png_compression_);
@@ -79,12 +86,12 @@ public:
 
     // Depth is a live sensor stream. Do not let a slow network subscriber
     // back-pressure capture/compression or queue stale frames.
-    auto output_qos = rclcpp::QoS(rclcpp::KeepLast(1))
+    auto output_qos = rclcpp::QoS(rclcpp::KeepLast(6))
       .best_effort().durability_volatile();
     publisher_ = create_publisher<sensor_msgs::msg::CompressedImage>(output_topic, output_qos);
     subscription_ = create_subscription<sensor_msgs::msg::Image>(
       input_topic,
-      rclcpp::SensorDataQoS().keep_last(1),
+      rclcpp::SensorDataQoS().keep_last(6),
       std::bind(&DepthPngCompressor::on_image, this, std::placeholders::_1));
 
     RCLCPP_INFO(
@@ -242,6 +249,13 @@ private:
 
     auto output = std::make_unique<sensor_msgs::msg::CompressedImage>();
     output->header = msg->header;
+    if (!output_frame_id_.empty()) {
+      output->header.frame_id = output_frame_id_;
+    }
+    if (normalize_stamp_) {
+      output->header.stamp = clock_sync_.normalize(
+        msg->header.stamp, system_clock_.now().nanoseconds());
+    }
     // Lossless, directly decodable standard 16-bit PNG (RFC 2083).
     output->format = msg->encoding + "; png";
     if (!encode_16bit_png(msg->data.data(), msg->width, msg->height, msg->step, output->data)) {
@@ -261,6 +275,11 @@ private:
 
   int png_compression_ = 1;
   bool use_sub_filter_ = true;
+  std::string output_frame_id_;
+  bool normalize_stamp_ = true;
+
+  hc_tj_camera_bridge::CameraClockSync clock_sync_;
+  rclcpp::Clock system_clock_{RCL_SYSTEM_TIME};
   libdeflate_compressor * compressor_ = nullptr;
   std::vector<uint8_t> scanline_buf_;
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr subscription_;

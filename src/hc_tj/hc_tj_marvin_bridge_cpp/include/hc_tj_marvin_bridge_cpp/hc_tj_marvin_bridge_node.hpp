@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -12,11 +13,13 @@
 #include <vector>
 
 #include "geometry_msgs/msg/pose_array.hpp"
+#include "hc_tj_marvin_bridge_cpp/joint_trajectory_smoother.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/joint_state.hpp"
-#include "std_msgs/msg/float64_multi_array.hpp"
-#include "std_srvs/srv/trigger.hpp"
 #include "std_msgs/msg/bool.hpp"
+#include "std_msgs/msg/float64_multi_array.hpp"
+#include "std_msgs/msg/string.hpp"
+#include "std_srvs/srv/trigger.hpp"
 
 namespace sw::redis {
 class Redis;
@@ -24,10 +27,18 @@ class Redis;
 
 namespace hc_tj_marvin_bridge {
 
+// Keep vendor types private to the implementation.
+struct MarvinFeedback;
+inline constexpr double kRad2Deg = 180.0 / M_PI;
+inline constexpr double kDeg2Rad = M_PI / 180.0;
+
 struct ArmSideConfig {
   char sdk_arm{'A'};
   std::vector<std::string> arm_joints;
   std::array<double, 7> rest_j_pos{};
+  bool has_tool_params{false};
+  std::array<double, 6> tool_kine{};
+  std::array<double, 10> tool_dyn{};
 };
 
 struct WaistChannelConfig {
@@ -66,6 +77,16 @@ struct WaistConfig {
   std::vector<WaistChannelConfig> channels;
 };
 
+struct CommandSmoothingConfig {
+  bool enabled{true};
+  std::string input_topic{"/action/joint_states"};
+  SmoothingLimits limits{};
+  double input_timeout{0.15};
+  double input_stop_timeout{0.35};
+  double feedback_resync_threshold{0.5};
+  int max_input_publishers{1};
+};
+
 class HcTjMarvinBridgeNode : public rclcpp::Node {
  public:
   explicit HcTjMarvinBridgeNode(const std::string& config_path = "");
@@ -73,12 +94,13 @@ class HcTjMarvinBridgeNode : public rclcpp::Node {
   ~HcTjMarvinBridgeNode() override;
 
  private:
+  using Clock = std::chrono::steady_clock;
+
   void load_config(const std::string& config_path);
   void build_joint_name_map();
-  void setup_io_teleop_interfaces();
+  void setup_ros_interfaces();
 
   bool connect_robot();
-  bool clear_arm_errors();
   bool setup_control_mode();
   bool verify_control_mode();
   bool initialize_kinematics();
@@ -88,9 +110,31 @@ class HcTjMarvinBridgeNode : public rclcpp::Node {
       const std::array<std::array<double, 7>, 2>& joint_positions_deg,
       const std::array<std::array<double, 6>, 2>& cartesian_wrenches);
   void joint_cmd_callback(const sensor_msgs::msg::JointState::SharedPtr msg);
+  void ingest_smoothed_target(const sensor_msgs::msg::JointState::SharedPtr& msg);
+  void step_command_smoother(const MarvinFeedback& feedback,
+                             const sensor_msgs::msg::JointState& measured_msg,
+                             Clock::time_point now);
+  void dispatch_smoothed_targets(const MarvinFeedback& feedback,
+                                 const std::vector<std::string>& names,
+                                 const std::vector<double>& positions_rad);
+  bool control_authorized() const;
+  void clear_smoother_stream();
   void emergency_stop_callback(const std_msgs::msg::Bool::SharedPtr msg);
-  void hold_arms_at_current_position();
-  void home_robot();
+  void enable_callback(const std_msgs::msg::Bool::SharedPtr msg);
+  void drag_command_callback(const std_msgs::msg::String::SharedPtr msg);
+  bool observe_drag_feedback(const MarvinFeedback& feedback);
+  bool reconcile_drag(const MarvinFeedback& feedback, Clock::time_point now);
+  void publish_drag_status(bool force);
+  void invalidate_drag_targets();
+  bool arm_drag_active(size_t side) const;
+  void force_exit_all_drag();
+  void block_control(const char* reason, bool broadcast);
+  void cancel_waist();
+  void set_waist_target(std::vector<double> target);
+  bool waist_feedback(std::vector<double>& values);
+  bool feedback_live();
+  void step_home(const std::array<std::array<double, 7>, 2>& arms,
+                 const std::vector<double>& waist);
   void publish_hardware_ready(bool ready);
   void reset_service_callback(const std_srvs::srv::Trigger::Request::SharedPtr request,
                               std_srvs::srv::Trigger::Response::SharedPtr response);
@@ -101,11 +145,8 @@ class HcTjMarvinBridgeNode : public rclcpp::Node {
   void waist_thread_loop();
   void waist_poll_status();
   void waist_send_command();
-  void waist_send_speedj_stop();
-  void latch_waist_target(const sensor_msgs::msg::JointState& msg);
+  bool waist_send_speedj_stop();
   std::vector<double> clamp_waist_deg(const std::vector<double>& deg);
-  void home_waist();
-  bool waist_reached(const std::vector<double>& target_deg, double tolerance_deg);
 
   std::mutex sdk_mutex_;
 
@@ -116,8 +157,8 @@ class HcTjMarvinBridgeNode : public rclcpp::Node {
   double control_rate_hz_{100.0};
   int reset_interpolation_steps_{100};
   int reset_interpolation_ms_{5};
-  bool auto_home_on_start_{true};
-  bool auto_home_done_{false};
+  double arm_home_tolerance_deg_{2.0};
+  double arm_home_velocity_deg_s_{12.0};
   bool connect_arms_{true};
   bool left_arm_control_enabled_{true};
   bool right_arm_control_enabled_{true};
@@ -131,12 +172,25 @@ class HcTjMarvinBridgeNode : public rclcpp::Node {
   ArmSideConfig left_cfg_;
   ArmSideConfig right_cfg_;
 
-  std::array<double, 7> cmd_arm_deg_left_{};
-  std::array<double, 7> cmd_arm_deg_right_{};
-
+  // ROS 默认互斥回调组持有这些状态。回零逐拍推进，不另起 SDK 写线程。
   bool robot_connected_{false};
-  bool cmd_target_initialized_{false};
-  std::atomic<bool> homing_in_progress_{false};
+  bool feedback_ok_{false};
+  bool stopped_{false};
+  bool enabled_{false};
+  bool disable_seen_{false};
+  int64_t command_cutoff_ns_{0};
+  std::array<int, 2> arm_serial_{{-1, -1}};
+  std::array<Clock::time_point, 2> arm_advanced_{};
+  Clock::time_point last_feedback_{};
+  bool homing_{false};
+  bool home_failed_{false};
+  bool home_started_{false};
+  bool auto_home_on_start_{false};
+  bool auto_home_started_{false};
+  bool waist_done_{false};
+  int home_step_{0}, home_steps_{0};
+  Clock::time_point home_start_{}, next_step_{}, arm_deadline_{};
+  std::array<std::array<double, 7>, 2> start_deg_{}, home_deg_{};
 
   // 发布顺序 = 双臂关节 + 腰部关节，与 controller_v2.yml 的 free_joints 一致。
   // arms:=false 的仅腰调试模式下 arm_joint_count_ 为 0，只发腰部。
@@ -153,17 +207,19 @@ class HcTjMarvinBridgeNode : public rclcpp::Node {
   std::mutex waist_target_mutex_;
   std::vector<double> waist_target_deg_;
   bool waist_target_valid_{false};
+  Clock::time_point waist_target_stamp_;
+  // Redis 写操作只有腰部线程执行。撤销使该线程已取出的旧目标失效。
+  std::atomic<uint64_t> waist_generation_{0};
+  std::atomic<bool> waist_stop_pending_{false};
+  std::atomic<bool> waist_io_fault_{false};
   bool waist_streaming_{false};
-  std::chrono::steady_clock::time_point waist_target_stamp_;
-
-  // 回零期间改用 waist_home_target_deg_，并挡掉 joint_cmd 的锁存，避免两个目标打架
-  std::atomic<bool> waist_homing_{false};
-  std::vector<double> waist_home_target_deg_;
 
   std::mutex waist_state_mutex_;
   std::vector<double> waist_state_rad_;
   bool waist_state_received_{false};
-  std::chrono::steady_clock::time_point waist_state_stamp_;
+  Clock::time_point waist_expires_{};
+  std::vector<int64_t> waist_stamps_;
+  std::vector<Clock::time_point> waist_deadlines_;
 
   rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr joint_state_pub_;
   rclcpp::Publisher<geometry_msgs::msg::PoseArray>::SharedPtr ee_pose_pub_;
@@ -171,13 +227,39 @@ class HcTjMarvinBridgeNode : public rclcpp::Node {
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joint_cmd_sub_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr reset_service_;
   rclcpp::TimerBase::SharedPtr state_timer_;
-  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr emergency_stop_sub_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr emergency_stop_sub_, enable_sub_;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr emergency_stop_pub_;
   rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr base_stop_pub_;
-  std::atomic<bool> emergency_stop_{false};
-  std::atomic<bool> marvin_emcy_latched_{false};
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr hardware_ready_pub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr drag_cmd_sub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr drag_status_pub_;
   std::atomic<bool> hardware_ready_{false};
+
+  struct ArmDragState {
+    int desired{0};
+    int sdk_mode{0};
+    bool tip{false};
+    bool stationary{false};
+    bool enter_sent{false};     // Enter command sent but not acknowledged.
+    bool anchor_pending{false}; // Exit not complete until measured pose is committed.
+    Clock::time_point retry_after{};
+  };
+  std::array<ArmDragState, 2> drag_{};
+  std::string drag_last_error_;
+  uint64_t drag_status_tick_counter_{0};
+
+  std::string joint_cmd_topic_{"/action/joint_states"};
+  CommandSmoothingConfig smoother_cfg_{};
+  JointTrajectorySmoother smoother_{};
+  std::vector<std::string> smoother_target_names_;
+  std::vector<double> smoother_target_positions_;
+  std::unordered_map<std::string, double> smoother_measured_cache_;
+  Clock::time_point smoother_last_input_time_{};
+  Clock::time_point smoother_last_step_time_{};
+  bool smoother_active_{false};
+  bool smoother_holding_gap_{false};
+  bool smoother_step_initialized_{false};
+  int64_t smoother_last_target_stamp_ns_{0};
 };
 
 }  // namespace hc_tj_marvin_bridge

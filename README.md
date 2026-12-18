@@ -23,10 +23,15 @@ HC_X1/
 ```bash
 cd ~/HC_X1
 ./build.sh
-ROS_DOMAIN_ID=14 ./start.sh
+./hc_x1_ctl.sh start          # 后台守护模式（推荐，或用 ./start.sh 前台运行）
+./hc_x1_ctl.sh status         # 查看 motion / cameras 故障域与进程 PID
+./hc_x1_ctl.sh check          # 检查 ROS 2 标准话题发布/订阅契约
+./hc_x1_ctl.sh restart-cameras # 仅重启相机链路，不中断双臂控制
+./hc_x1_ctl.sh stop           # 安全停止全部硬件进程组
 ```
 
-未安装 D405 时使用 `./start.sh --no-d405`。其他可选项包括 `--no-camera`、`--no-head-camera`、`--no-chassis` 和 `--no-hands`。启动后可另开终端执行 `ROS_DOMAIN_ID=14 ./check.sh`。
+默认控制域为 `ROS_DOMAIN_ID=13`（Fast DDS），关节命令平滑由 `hc_tj_marvin_bridge_cpp` 内置 C++ 100 Hz 实时环直接接管（备用 Python 平滑参数见 `config/x1_hardware.yaml`）。
+未安装 D405 时自动跳过；需要禁用时可用 `./start.sh --no-d405`、`--no-camera`、`--no-head-camera`、`--no-chassis` 或 `--no-hands`。
 
 ### 设备与控制开关
 

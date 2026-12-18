@@ -49,9 +49,23 @@ for arg in "$@"; do
   esac
 done
 
-if [[ ! -f "${MARVIN_SDK}/contrlSDK/libMarvinSDK.so" ]]; then
-  echo "[hc_tj] Marvin SDK 未编译，正在构建..."
-  (cd "${MARVIN_SDK}/contrlSDK" && make)
+if [[ -n "${MARVIN_CONTRL_SDK_SUBDIR:-}" ]]; then
+  MARVIN_CONTRL_SUBDIR="${MARVIN_CONTRL_SDK_SUBDIR}"
+elif [[ -f "${TELEOP_WS}/scripts/x1l_ros_env.sh" ]]; then
+  # shellcheck disable=SC1091
+  source "${TELEOP_WS}/scripts/x1l_ros_env.sh"
+  hc_x1_resolve_profile
+  if [[ "${HC_X1_PROFILE}" == "x1" ]]; then
+    MARVIN_CONTRL_SUBDIR="contrlSDK"
+  else
+    MARVIN_CONTRL_SUBDIR="contrlSDK100343"
+  fi
+else
+  MARVIN_CONTRL_SUBDIR="contrlSDK100343"
+fi
+if [[ ! -f "${MARVIN_SDK}/${MARVIN_CONTRL_SUBDIR}/libMarvinSDK.so" ]]; then
+  echo "[hc_tj] Marvin SDK (${MARVIN_CONTRL_SUBDIR}) 未编译，正在构建..."
+  (cd "${MARVIN_SDK}/${MARVIN_CONTRL_SUBDIR}" && make)
 fi
 
 if [[ ! -f "${TELEOP_WS}/install/setup.bash" ]]; then

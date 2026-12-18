@@ -12,6 +12,8 @@ chassis_bridge:
     state_poll_interval_sec: 0.1
     command_interval_sec: 0.08
     command_timeout_sec: 0.25
+    # 缺少 ready 心跳、硬件使能或处于急停时只写零速。单独只读用 control:=false。
+    hardware_ready_timeout_sec: 0.5
     max_vx: 0.1
     max_vy: 0.1
     max_vw: 0.2

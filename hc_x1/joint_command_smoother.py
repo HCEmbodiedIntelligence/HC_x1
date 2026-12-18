@@ -36,14 +36,23 @@ from hc_x1.command_smoothing import (
 
 
 def load_smoothing_config(path: str) -> dict:
+    from hc_x1.yaml_loader import load_yaml_with_base
     config_path = Path(path).expanduser().resolve()
-    with config_path.open(encoding="utf-8") as stream:
-        root = yaml.safe_load(stream) or {}
+    root = load_yaml_with_base(config_path)
     control = root.get("control", {})
     config = control.get("command_smoothing", {})
     if not isinstance(config, dict):
         raise ValueError("control.command_smoothing must be an object")
     return config
+
+
+def _valid_layout(message: JointState) -> bool:
+    return (
+        bool(message.name)
+        and len(message.name) == len(message.position)
+        and all(message.name)
+        and len(set(message.name)) == len(message.name)
+    )
 
 
 class JointCommandSmootherNode(Node):
@@ -117,6 +126,9 @@ class JointCommandSmootherNode(Node):
         self.hardware_ready_topic = str(
             config.get("hardware_ready_topic", "/status/hardware/ready")
         )
+        self.hardware_enable_topic = str(
+            config.get("hardware_enable_topic", "/control/hardware/enabled")
+        )
         self.emergency_stop_topic = str(
             config.get("emergency_stop_topic", "/control/emergency_stop")
         )
@@ -137,6 +149,7 @@ class JointCommandSmootherNode(Node):
             ("feedback_topic", self.feedback_topic),
             ("output_topic", self.output_topic),
             ("hardware_ready_topic", self.hardware_ready_topic),
+            ("hardware_enable_topic", self.hardware_enable_topic),
             ("emergency_stop_topic", self.emergency_stop_topic),
         ):
             if not topic.startswith("/"):
@@ -149,17 +162,19 @@ class JointCommandSmootherNode(Node):
             history=HistoryPolicy.KEEP_LAST,
             depth=10,
         )
+        # A delayed executor must not drain a backlog of obsolete setpoints.
+        command_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE)
         self.publisher = self.create_publisher(
-            JointState, self.output_topic, reliable_qos
+            JointState, self.output_topic, command_qos
         )
         self.create_subscription(
-            JointState, self.input_topic, self._target_callback, reliable_qos
+            JointState, self.input_topic, self._receive_target, command_qos
         )
         self.create_subscription(
             JointState,
             self.feedback_topic,
             self._feedback_callback,
-            qos_profile_sensor_data,
+            QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT),
         )
         if self.conflict_activity_topic:
             self.create_subscription(
@@ -176,24 +191,32 @@ class JointCommandSmootherNode(Node):
         )
         self.create_subscription(
             Bool,
+            self.hardware_enable_topic,
+            self._hardware_enable_callback,
+            reliable_qos,
+        )
+        self.create_subscription(
+            Bool,
             self.emergency_stop_topic,
             self._emergency_stop_callback,
             reliable_qos,
         )
 
         self.hardware_ready = False
+        self.hardware_enabled = False
+        self.emergency_stopped = False
         self.target_names: list[str] = []
         self.target_positions: list[float] = []
         self.feedback: dict[str, float] = {}
         self.last_target_time = 0.0
-        self.last_feedback_time = 0.0
         self.last_tick_time = time.monotonic()
+        self.last_feedback_time = self.last_tick_time
+        self.target_after = self.last_tick_time
         self.last_conflict_check_time = 0.0
         self.last_conflict_activity_time = 0.0
         self.foreign_output_publishers: list[str] = []
         self.output_conflicts: tuple[str, ...] = ()
         self.active = False
-        self.timed_out = False
         self.holding_gap = False
         self.last_feedback_lag_log_time = 0.0
         self.timer = self.create_timer(1.0 / self.rate_hz, self._tick)
@@ -210,111 +233,151 @@ class JointCommandSmootherNode(Node):
                 + ", ".join(sorted(self.disabled_joint_names))
             )
 
-    def _controlled_feedback(self, feedback: dict[str, float]) -> dict[str, float]:
-        return {
-            name: position
-            for name, position in feedback.items()
-            if name not in self.disabled_joint_names
-        }
+    def _authorized(self) -> bool:
+        return self.hardware_ready and self.hardware_enabled and not self.emergency_stopped
 
-    def _hardware_ready_callback(self, message: Bool) -> None:
-        ready = bool(message.data)
-        was_ready = self.hardware_ready
-        self.hardware_ready = ready
-
-        if not ready:
-            if self.active or self.target_names:
-                self.active = False
-                self.smoother.clear()
-                self.target_names = []
-                self.target_positions = []
-                self.last_target_time = 0.0
-                self.get_logger().warning(
-                    "hardware is not ready (homing or disconnected); smoother targets dropped"
-                )
-            return
-
-        if ready and not was_ready:
-            # 2. 回零完成时，平滑器清空旧目标，并用最新关节反馈重新初始化。
-            self.target_names = []
-            self.target_positions = []
-            self.last_target_time = 0.0
-            self.active = False
-            self.smoother.clear()
-            feedback = self._fresh_feedback(time.monotonic())
-            if feedback:
-                feedback = self._controlled_feedback(feedback)
-            if feedback:
-                names = list(feedback.keys())
-                positions = [float(feedback[name]) for name in names]
-                self.smoother.reset(names, positions, feedback=feedback)
-                self.get_logger().info(
-                    f"hardware ready confirmed: smoother reset from {len(feedback)} joint feedback values"
-                )
-            else:
-                self.get_logger().info(
-                    "hardware ready confirmed: smoother cleared old targets; awaiting fresh feedback/targets"
-                )
-
-    def _emergency_stop_callback(self, message: Bool) -> None:
-        if not message.data:
-            return
+    def _clear_stream(self, *, clear_feedback: bool = True) -> None:
         self.active = False
+        self.holding_gap = False
         self.smoother.clear()
         self.target_names = []
         self.target_positions = []
         self.last_target_time = 0.0
-        self.holding_gap = False
-        self.timed_out = True
-        self.get_logger().warning("emergency stop: smoother output and targets cleared immediately")
+        self.target_after = time.monotonic()
+        if clear_feedback:
+            self.feedback = {}
+            # Reject samples taken before the reset even if delivered later.
+            self.last_feedback_time = self.target_after
+
+    def _hardware_ready_callback(self, message: Bool) -> None:
+        ready = bool(message.data)
+        if ready != self.hardware_ready:
+            # Ready is periodic device status, never permission to move.
+            self.hardware_ready = ready
+            self._clear_stream()
+
+    def _hardware_enable_callback(self, message: Bool) -> None:
+        enabled = bool(message.data)
+        if enabled != self.hardware_enabled:
+            self.hardware_enabled = enabled
+            self._clear_stream()
+
+    def _emergency_stop_callback(self, message: Bool) -> None:
+        stopped = bool(message.data)
+        if stopped:
+            # Recovery publishes enable and release on separate topics. Both
+            # must be received after this stop, in either order.
+            self.hardware_enabled = False
+            if not self.emergency_stopped:
+                self.get_logger().warning("emergency stop: joint output disabled")
+        if stopped or self.emergency_stopped:
+            self.emergency_stopped = stopped
+            self._clear_stream()
 
     def _target_callback(self, message: JointState) -> None:
-        if not self.hardware_ready:
-            # 1. HC_X1 回零期间丢弃全部目标指令。
+        """Project one action onto motor joints. _receive_target gates ROS input."""
+        self.target_names = []
+        self.target_positions = []
+        if (
+            not self.hardware_ready
+            or not _valid_layout(message)
+            or any(math.isinf(value) for value in message.position)
+        ):
             return
-        if len(message.name) != len(message.position) or not message.name:
+        disabled = getattr(self, "disabled_joint_names", ())
+        for name, value in zip(message.name, message.position):
+            if math.isnan(value) or name in ("R_ban", "L_ban") or name in disabled:
+                continue
+            self.target_names.append(name)
+            self.target_positions.append(float(value))
+
+    def _sample_time(self, message: JointState, now: float, timeout: float) -> float | None:
+        """Account for transport delay once, then use only monotonic ages."""
+        stamp = message.header.stamp
+        stamp_ns = stamp.sec * 1_000_000_000 + stamp.nanosec
+        if not stamp_ns:
+            return now  # Unstamped legacy messages only have receipt time.
+        latency = (self.get_clock().now().nanoseconds - stamp_ns) * 1e-9
+        if not -0.05 <= latency <= timeout:
+            return None
+        return now - max(0.0, latency)
+
+    def _receive_target(self, message: JointState) -> None:
+        if not self._authorized() or self.output_conflicts:
             return
-        if len(set(message.name)) != len(message.name):
+        now = time.monotonic()
+        self._check_stream(now)
+        if not self.feedback:
+            # Do not queue a target for later execution when feedback returns.
             return
-        positions = [float(value) for value in message.position]
-        if any(math.isinf(value) for value in positions):
+        sample = self._sample_time(message, now, self.input_timeout)
+        if sample is None or sample < max(self.target_after, self.last_target_time):
             return
-        # NaN is an absent action; virtual grippers are not arm motors.
-        indices = [i for i, name in enumerate(message.name)
-                   if math.isfinite(positions[i])
-                   and name not in ('R_ban', 'L_ban')
-                   and name not in self.disabled_joint_names]
-        self.target_names = [message.name[i] for i in indices]
-        self.target_positions = [positions[i] for i in indices]
-        if not indices:
+        self._target_callback(message)
+        if not self.target_names or not all(name in self.feedback for name in self.target_names):
+            self._clear_stream(clear_feedback=False)
             return
-        self.last_target_time = time.monotonic()
-        if self.holding_gap:
-            self.get_logger().info("joint command stream resumed after a short scheduling gap")
+        self.last_target_time = sample
+        self.smoother.retain(self.target_names)
         self.holding_gap = False
 
     def _feedback_callback(self, message: JointState) -> None:
-        if len(message.name) != len(message.position):
+        if not self._authorized() or self.output_conflicts:
             return
-        values = dict(zip(message.name, (float(value) for value in message.position)))
-        if not all(math.isfinite(value) for value in values.values()):
+        now = time.monotonic()
+        # An overdue feedback sample or target can be replaced before the
+        # timer runs. Expire the old trajectory before overwriting either age.
+        self._check_stream(now)
+        if not _valid_layout(message):
+            self._clear_stream()
             return
+        sample = self._sample_time(message, now, self.feedback_timeout)
+        if sample is None:
+            self._clear_stream()
+            return
+        if sample < self.last_feedback_time:
+            return
+        values = {
+            name: float(value) for name, value in zip(message.name, message.position)
+            if name not in self.disabled_joint_names and math.isfinite(value)
+        }
+        if not all(name in values for name in self.target_names):
+            self._clear_stream()
+        if values.keys() - self.feedback.keys():
+            # Delayed commands cannot be armed by feedback that first became
+            # available after the command was created.
+            self.target_after = now
         self.feedback = values
-        self.last_feedback_time = time.monotonic()
-        if self.hardware_ready and not self.smoother.positions and self.feedback:
-            feedback = self._controlled_feedback(self.feedback)
-            names = list(feedback.keys())
-            positions = [float(feedback[name]) for name in names]
-            if names:
-                self.smoother.reset(names, positions, feedback=feedback)
+        self.last_feedback_time = sample
 
     def _conflict_activity_callback(self, _message: JointState) -> None:
         self.last_conflict_activity_time = time.monotonic()
+        self._clear_stream()
 
-    def _fresh_feedback(self, now: float) -> dict[str, float]:
-        if now - self.last_feedback_time <= self.feedback_timeout:
-            return self.feedback
-        return {}
+    def _check_stream(self, now: float) -> None:
+        """Apply timeouts on receipt and publication, including scheduler stalls."""
+        if self.feedback and now - self.last_feedback_time > self.feedback_timeout:
+            if self.target_names:
+                self.get_logger().warning("joint feedback expired; dropped targets")
+            self._clear_stream()
+        if not self.target_names:
+            return
+        state = command_stream_state(
+            now - self.last_target_time, self.input_timeout, self.input_stop_timeout
+        )
+        if state == "stop":
+            self._clear_stream()
+            self.get_logger().warning("joint command stream expired; stopped publishing")
+        elif state == "hold" and not self.holding_gap:
+            if not self.active or not all(
+                name in self.smoother.positions for name in self.target_names
+            ):
+                # No output for this set of axes has been sent yet.
+                self._clear_stream(clear_feedback=False)
+                return
+            self.smoother.hold()
+            self.holding_gap = True
+            self.get_logger().warning("joint command gap; holding last output")
 
     def _foreign_output_publishers(self) -> list[str]:
         publishers = self.get_publishers_info_by_topic(self.output_topic)
@@ -356,76 +419,49 @@ class JointCommandSmootherNode(Node):
                 "joint command output is exclusive again; waiting for fresh target"
             )
         if current != self.output_conflicts:
-            self.active = False
-            self.smoother.clear()
+            self._clear_stream()
         self.output_conflicts = current
         return not current
 
     def _tick(self) -> None:
+        if not self._authorized() or not self._output_is_exclusive(time.monotonic()):
+            return
+
+        # Graph discovery can take time. Recheck input ages after the query.
         now = time.monotonic()
         elapsed = now - self.last_tick_time
         self.last_tick_time = now
         dt = min(max(elapsed, 0.002), 0.03)
-
-        if not self.hardware_ready:
-            return
-
-        if not self._output_is_exclusive(now):
-            return
-
+        self._check_stream(now)
         if not self.target_names:
             return
-
-        stream_state = command_stream_state(
-            now - self.last_target_time,
-            self.input_timeout,
-            self.input_stop_timeout,
-        )
-        if stream_state == "stop":
-            if self.active:
-                self.active = False
-                self.smoother.clear()
-                if not self.timed_out:
-                    self.get_logger().warning(
-                        "joint command input stop timeout; stopped publishing for driver watchdog hold"
-                    )
-                    self.timed_out = True
-            self.holding_gap = False
+        if not all(name in self.feedback for name in self.target_names):
+            self._clear_stream()
             return
-        if stream_state == "hold" and not self.holding_gap:
-            self.holding_gap = True
-            self.get_logger().warning(
-                "short joint command gap; continuously holding the latest target"
-            )
 
-        feedback = self._controlled_feedback(self._fresh_feedback(now))
-        if not self.active:
-            self.smoother.reset(
-                self.target_names, self.target_positions, feedback=feedback
-            )
-            self.active = True
-            if self.timed_out:
-                self.get_logger().info("joint command stream resumed from feedback")
-            self.timed_out = False
+        if self.holding_gap:
+            positions = [self.smoother.positions[name] for name in self.target_names]
         else:
-            divergent = self.smoother.divergent_joints(
-                self.target_names,
-                feedback,
-                self.feedback_resync_threshold,
-            )
-            if divergent and now - self.last_feedback_lag_log_time >= 1.0:
-                self.last_feedback_lag_log_time = now
-                self.get_logger().warning(
-                    "feedback tracking lag detected; active trajectory kept continuous: "
-                    + ", ".join(divergent)
+            if not self.active:
+                dt = min(dt, 1.0 / self.rate_hz)
+                self.smoother.reset(
+                    self.target_names, self.target_positions, feedback=self.feedback
                 )
+                self.active = True
+            elif now - self.last_feedback_lag_log_time >= 1.0:
+                divergent = self.smoother.divergent_joints(
+                    self.target_names, self.feedback, self.feedback_resync_threshold
+                )
+                if divergent:
+                    self.last_feedback_lag_log_time = now
+                    self.get_logger().warning(
+                        "feedback tracking lag detected; active trajectory kept continuous: "
+                        + ", ".join(divergent)
+                    )
 
-        positions, _velocities = self.smoother.step(
-            self.target_names,
-            self.target_positions,
-            dt,
-            feedback=feedback,
-        )
+            positions, _velocities = self.smoother.step(
+                self.target_names, self.target_positions, dt, feedback=self.feedback
+            )
         output = JointState()
         output.header.stamp = self.get_clock().now().to_msg()
         output.name = list(self.target_names)
