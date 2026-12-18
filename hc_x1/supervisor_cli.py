@@ -16,6 +16,8 @@ from hc_x1.process_group_guard import (
     ProcIdentity,
     SingleCommand,
     StageCommand,
+    is_same_live_process,
+    read_proc_identity,
     terminate_process_group,
 )
 from hc_x1.supervisor_model import (
@@ -538,6 +540,17 @@ def cli_stop(project_root: Path, *, timeout_sec: float, as_json: bool, lock_over
         while time.monotonic() < deadline and probe_lock_held(lock_path):
             time.sleep(0.03)
 
+        if raw.get("mode") == "daemon" and isinstance(raw.get("launcher"), dict):
+            try:
+                launcher_ident = ProcIdentity.from_dict(raw["launcher"])
+                wait_end = time.monotonic() + 0.5
+                while time.monotonic() < wait_end and is_same_live_process(launcher_ident):
+                    time.sleep(0.02)
+                if is_same_live_process(launcher_ident):
+                    os.kill(launcher_ident.pid, signal.SIGTERM)
+            except (KeyError, TypeError, ValueError, OSError):
+                pass
+
         ok = not probe_lock_held(lock_path)
         if as_json:
             print(json.dumps({"ok": ok, "phase": "stopped" if ok else "stopping", "message": resp.message or "stopped"}))
@@ -653,6 +666,8 @@ def cli_logs(
 def build_run_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="hc_x1.supervisor run")
     p.add_argument("--mode", choices=("foreground", "daemon", "_daemon_worker"), default="foreground")
+    p.add_argument("--launcher-pid", type=int, default=None)
+    p.add_argument("--user-arg", action="append", default=[])
     p.add_argument("--lock-fd", type=int, default=None)
     p.add_argument("--ready-fd", type=int, default=None)
     p.add_argument("--lock-file", type=Path, default=DEFAULT_LOCK_FILE)
@@ -712,6 +727,7 @@ def plan_from_run_args(args: argparse.Namespace, env: dict[str, str]) -> LaunchP
     )
     session_id = SessionId(raw_session)
     effective_mode: Literal["foreground", "daemon"] = "foreground" if args.mode == "foreground" else "daemon"
+    launcher_ident = read_proc_identity(args.launcher_pid) if args.launcher_pid is not None else None
     timeout_sec = (
         args.startup_timeout
         if args.startup_timeout is not None
@@ -747,6 +763,7 @@ def plan_from_run_args(args: argparse.Namespace, env: dict[str, str]) -> LaunchP
             specs=specs,
             custom_startup_check_argv=custom_chk,
             clean_cam_shm_offsets=bool(custom.get("clean_cam_shm_offsets", False)),
+            launcher=launcher_ident,
         )
 
     ros_env, cpu_topology = _snapshot_env_metadata(project_root, env, default_cyclone=True)
@@ -813,4 +830,5 @@ def plan_from_run_args(args: argparse.Namespace, env: dict[str, str]) -> LaunchP
         ros_env=ros_env,
         cpu_topology=cpu_topology,
         specs=specs,
+        launcher=launcher_ident,
     )

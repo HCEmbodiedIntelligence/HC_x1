@@ -310,6 +310,7 @@ class SessionManifest:
     normalized_upper_args: tuple[str, ...]
     domains: dict[FailureDomain, DomainSummary]
     components: dict[ComponentId, tuple[ComponentSpec, ComponentLifecycle]]
+    launcher: ProcIdentity | None = None
 
 
 @dataclass(frozen=True)
@@ -388,6 +389,7 @@ class LaunchPlan:
     specs: dict[ComponentId, ComponentSpec]
     custom_startup_check_argv: tuple[str, ...] | None = None
     clean_cam_shm_offsets: bool = True
+    launcher: ProcIdentity | None = None
 
 
 def wall_now() -> str:
@@ -638,6 +640,7 @@ def manifest_to_dict(manifest: SessionManifest) -> dict[str, Any]:
             str(cid): _serialize_component_entry(spec, st)
             for cid, (spec, st) in manifest.components.items()
         },
+        "launcher": manifest.launcher.to_dict() if manifest.launcher else None,
     }
 
 
@@ -864,6 +867,14 @@ def reconcile_previous_session(project_root: Path, *, grace_sec: float = 3.0) ->
         try:
             os.unlink(sock_str)
         except OSError:
+            pass
+
+    if raw.get("mode") == "daemon" and isinstance(raw.get("launcher"), dict):
+        try:
+            launcher_ident = ProcIdentity.from_dict(raw["launcher"])
+            if launcher_ident.pid == launcher_ident.pgid and is_same_live_process(launcher_ident):
+                os.kill(launcher_ident.pid, signal.SIGTERM)
+        except (KeyError, TypeError, ValueError, OSError):
             pass
 
     if raw.get("phase") in ("starting", "running", "degraded", "stopping"):

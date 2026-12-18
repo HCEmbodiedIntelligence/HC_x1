@@ -17,7 +17,9 @@ import sys
 import time
 from typing import Any
 
-from hc_x1.process_group_guard import ProcIdentity, SubprocessRecord, read_proc_identity, terminate_process_group
+from hc_x1.process_group_guard import (
+    ProcIdentity, SubprocessRecord, is_same_live_process, read_proc_identity, terminate_process_group,
+)
 from hc_x1.supervisor_cli import (
     build_hc_x1_specs, build_run_parser, cli_logs, cli_restart_cameras,
     cli_status, cli_stop, parse_bool, plan_from_run_args, send_control_request,
@@ -79,6 +81,7 @@ class Supervisor:
         self.fatal_failed = False
         self.stop_reason: str | None = None
         self.exit_code = 0
+        self.launcher_identity: ProcIdentity | None = plan.launcher
 
         ident = read_proc_identity(os.getpid())
         if ident is None:
@@ -185,6 +188,7 @@ class Supervisor:
             normalized_upper_args=self.plan.normalized_upper_args,
             domains={FailureDomain.MOTION: motion_summary, FailureDomain.CAMERAS: camera_summary},
             components={cid: (spec, self.lifecycles[cid]) for cid, spec in self.plan.specs.items()},
+            launcher=self.launcher_identity,
         )
 
     def persist_manifest(self) -> dict[str, Any]:
@@ -892,6 +896,10 @@ class Supervisor:
             self._spawn_startup_check()
 
             while True:
+                if self.launcher_identity is not None and not self.stopping:
+                    if os.getppid() != self.launcher_identity.pid or not is_same_live_process(self.launcher_identity):
+                        self.begin_stop("launcher_lost")
+
                 if pending_signals:
                     sig_num = pending_signals.pop(0)
                     pending_signals.clear()
@@ -998,27 +1006,50 @@ def _spawn_daemon_and_wait_ready(
         if skip_next:
             skip_next = False
             continue
-        if tok in ("--mode", "--lock-fd", "--ready-fd"):
+        if tok in ("--mode", "--lock-fd", "--ready-fd", "--launcher-pid", "--user-arg"):
             skip_next = True
             continue
-        if tok.startswith(("--mode=", "--lock-fd=", "--ready-fd=")):
+        if tok.startswith(("--mode=", "--lock-fd=", "--ready-fd=", "--launcher-pid=", "--user-arg=")):
             continue
         cleaned.append(tok)
 
-    worker_argv = [
-        sys.executable, "-u", "-m", "hc_x1.supervisor", "run",
-        "--mode", "_daemon_worker", "--lock-fd", str(lock.fd), "--ready-fd", str(ready_w),
-        *cleaned,
-    ]
-    worker = subprocess.Popen(
-        worker_argv,
-        stdin=subprocess.DEVNULL,
-        stdout=sup_log_fd,
-        stderr=sup_log_fd,
-        pass_fds=(lock.fd, ready_w),
-        close_fds=True,
-        start_new_session=True,
-    )
+    project_root = args.project_root.resolve()
+    start_script = project_root / "start.sh"
+    if start_script.is_file():
+        child_env = os.environ.copy()
+        child_env["HC_X1_INTERNAL_DAEMON_WORKER"] = "1"
+        child_env["HC_X1_INTERNAL_LOCK_FD"] = str(lock.fd)
+        child_env["HC_X1_INTERNAL_READY_FD"] = str(ready_w)
+        child_env["HC_X1_INTERNAL_SUP_ARGV_JSON"] = json.dumps(cleaned)
+        existing_pp = child_env.get("PYTHONPATH", "")
+        child_env["PYTHONPATH"] = f"{project_root}:{existing_pp}" if existing_pp else str(project_root)
+        # Spawn `bash ./start.sh <user_args>` as the detached session leader so `ps -ef | grep ./start.sh` matches `run.sh`.
+        worker = subprocess.Popen(
+            ["bash", "./start.sh", *args.user_arg],
+            cwd=str(project_root),
+            env=child_env,
+            stdin=subprocess.DEVNULL,
+            stdout=sup_log_fd,
+            stderr=sup_log_fd,
+            pass_fds=(lock.fd, ready_w),
+            close_fds=True,
+            start_new_session=True,
+        )
+    else:
+        worker_argv = [
+            sys.executable, "-u", "-m", "hc_x1.supervisor", "run",
+            "--mode", "_daemon_worker", "--lock-fd", str(lock.fd), "--ready-fd", str(ready_w),
+            *cleaned,
+        ]
+        worker = subprocess.Popen(
+            worker_argv,
+            stdin=subprocess.DEVNULL,
+            stdout=sup_log_fd,
+            stderr=sup_log_fd,
+            pass_fds=(lock.fd, ready_w),
+            close_fds=True,
+            start_new_session=True,
+        )
     os.close(sup_log_fd)
     os.close(ready_w)
     # Close parent descriptor without LOCK_UN so the open file description stays locked exclusively by worker.
@@ -1090,6 +1121,22 @@ def main(argv: list[str] | None = None) -> int:
     sub, rest = args_list[0], args_list[1:]
     if sub == "run":
         return _cmd_run(rest)
+
+    if sub == "_worker_from_env":
+        p = argparse.ArgumentParser(prog="hc_x1.supervisor _worker_from_env")
+        p.add_argument("--launcher-pid", type=int, required=True)
+        p.add_argument("--lock-fd", type=int, required=True)
+        p.add_argument("--ready-fd", type=int, required=True)
+        ns = p.parse_args(rest)
+        cleaned_raw = os.environ.pop("HC_X1_INTERNAL_SUP_ARGV_JSON", "[]")
+        cleaned = [str(item) for item in json.loads(cleaned_raw)]
+        return _cmd_run([
+            "--mode", "_daemon_worker",
+            "--launcher-pid", str(ns.launcher_pid),
+            "--lock-fd", str(ns.lock_fd),
+            "--ready-fd", str(ns.ready_fd),
+            *cleaned,
+        ])
 
     if sub == "reconcile":
         p = argparse.ArgumentParser(prog="hc_x1.supervisor reconcile")

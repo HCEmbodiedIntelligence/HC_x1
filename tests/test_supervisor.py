@@ -895,6 +895,7 @@ def test_hc_x1_ctl_end_to_end_lifecycle_on_stub_workspace(tmp_path: Path) -> Non
     env = _prepare_ctl_stub_workspace(root)
     ctl = str(root / "hc_x1_ctl.sh")
     lock_file = Path(env["HC_X1_LOCK_FILE"])
+    launcher_pid: int | None = None
 
     try:
         start_res = subprocess.run(
@@ -928,6 +929,12 @@ def test_hc_x1_ctl_end_to_end_lifecycle_on_stub_workspace(tmp_path: Path) -> Non
         assert status["domains"]["cameras"]["health"] == "running"
         assert status["components"]["camera_bridge_left_wrist"]["kind"] == "disabled"
         assert len(status["components"]["camera_domain_relay"]["subprocesses"]) == 2
+        assert status["launcher"] is not None
+        launcher_pid = int(status["launcher"]["pid"])
+        launcher_cmdline = Path(f"/proc/{launcher_pid}/cmdline").read_bytes().replace(b"\x00", b" ").decode().strip()
+        assert launcher_cmdline == "bash ./start.sh --no-wrist-cameras arms_control:=false"
+        sup_pid = int(status["supervisor"]["pid"])
+        assert read_proc_identity(sup_pid) is not None
 
         upper_pid_before = int(status["components"]["upper_body"]["guard"]["pid"])
         head_cam_pid_before = int(status["components"]["camera_bridge_head"]["guard"]["pid"])
@@ -1022,5 +1029,43 @@ def test_hc_x1_ctl_end_to_end_lifecycle_on_stub_workspace(tmp_path: Path) -> Non
 
         after_stop_status = subprocess.run([ctl, "status"], env=env, capture_output=True, text=True, timeout=5.0)
         assert after_stop_status.returncode == 3
+        if launcher_pid is not None:
+            _wait_until(lambda: not _pid_alive(launcher_pid), timeout=3.0, desc="launcher bash ./start.sh exited")
+
+
+def test_sigkill_of_start_sh_launcher_stops_supervisor_and_releases_lock(tmp_path: Path) -> None:
+    root = tmp_path / "ws"
+    env = _prepare_ctl_stub_workspace(root)
+    ctl = str(root / "hc_x1_ctl.sh")
+    lock_file = Path(env["HC_X1_LOCK_FILE"])
+    launcher_pid: int | None = None
+
+    try:
+        start_res = subprocess.run(
+            [ctl, "start", "--no-camera", "--no-hands", "--no-chassis"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        assert start_res.returncode == 0, start_res.stdout + start_res.stderr
+
+        status = json.loads(
+            subprocess.run([ctl, "status", "--json"], env=env, capture_output=True, text=True, check=True).stdout
+        )
+        launcher_pid = int(status["launcher"]["pid"])
+        sup_pid = int(status["supervisor"]["pid"])
+        guard_pid = int(status["components"]["upper_body"]["guard"]["pid"])
+        cmdline = Path(f"/proc/{launcher_pid}/cmdline").read_bytes().replace(b"\x00", b" ").decode().strip()
+        assert cmdline == "bash ./start.sh --no-camera --no-hands --no-chassis"
+
+        os.kill(launcher_pid, signal.SIGKILL)
+        _wait_until(
+            lambda: not _pid_alive(sup_pid) and not _pid_alive(guard_pid) and not probe_lock_held(lock_file),
+            timeout=4.0,
+            desc="supervisor and hardware guard exited cleanly after SIGKILL of bash ./start.sh",
+        )
+    finally:
+        subprocess.run([ctl, "stop"], env=env, capture_output=True, text=True, timeout=5.0)
 
 

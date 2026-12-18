@@ -2,6 +2,24 @@
 set -euo pipefail
 
 PROJECT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+if [[ "${HC_X1_INTERNAL_DAEMON_WORKER:-0}" == "1" ]]; then
+  _LOCK_FD="${HC_X1_INTERNAL_LOCK_FD}"
+  _READY_FD="${HC_X1_INTERNAL_READY_FD}"
+  unset HC_X1_INTERNAL_DAEMON_WORKER HC_X1_INTERNAL_LOCK_FD HC_X1_INTERNAL_READY_FD
+  _SUP_PID=""
+  _forward_stop() {
+    [[ -n "${_SUP_PID}" ]] && kill -TERM "${_SUP_PID}" 2>/dev/null || true
+  }
+  trap _forward_stop HUP INT TERM
+  PYTHONPATH="${PROJECT_ROOT}${PYTHONPATH:+:${PYTHONPATH}}" \
+    /usr/bin/python3 -u -m hc_x1.supervisor _worker_from_env \
+    --launcher-pid "$$" --lock-fd "${_LOCK_FD}" --ready-fd "${_READY_FD}" &
+  _SUP_PID=$!
+  eval "exec ${_LOCK_FD}>&- ${_READY_FD}>&-"
+  set +e
+  while wait "${_SUP_PID}" 2>/dev/null; _rc=$?; kill -0 "${_SUP_PID}" 2>/dev/null; do :; done
+  exit "${_rc}"
+fi
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   echo "用法: $0 [设备:=false] [设备_control:=false] [--no-*] [--daemon|--foreground] [launch 参数]"
   echo "控制开关: arms_control、left_arm_control、right_arm_control、waist_control、chassis_control、hands_control"
@@ -54,6 +72,14 @@ ENABLE_HEAD_CAMERA=true
 ENABLE_WRIST_CAMERAS=true
 ENABLE_GPIO_ESTOP=false
 EXTRA_UPPER_ARGS=()
+
+USER_DISPLAY_ARGS=()
+for _uarg in "$@"; do
+  case "${_uarg,,}" in
+    --daemon|--foreground) ;;
+    *) USER_DISPLAY_ARGS+=("--user-arg=${_uarg}") ;;
+  esac
+done
 
 _parse_bool() {
   case "${1,,}" in
@@ -246,23 +272,42 @@ for arg in "${NORMALIZED_ARGS[@]}"; do
   UPPER_ARG_FLAGS+=(--upper-body-arg "${arg}")
 done
 
-exec /usr/bin/python3 -u -m hc_x1.supervisor run \
-  --mode "${SUPERVISOR_MODE}" \
-  --lock-fd 9 \
-  --lock-file "${LOCK_FILE}" \
-  --project-root "${PROJECT_ROOT}" \
-  --log-dir "${LOG_DIR}" \
-  --hardware-config "${HARDWARE_CFG}" \
-  --smoother-script "${PROJECT_ROOT}/hc_x1/joint_command_smoother.py" \
-  --config "${PYTHON_SMOOTHER_CFG}" \
-  --relay-script "${PROJECT_ROOT}/hc_x1/camera_domain_relay.py" \
-  --upper-body-script "${PROJECT_ROOT}/src/hc_tj/run_hc_tj.sh" \
-  "${UPPER_ARG_FLAGS[@]}" \
-  --enable-chassis "${ENABLE_CHASSIS}" \
-  --chassis-control "${CHASSIS_CONTROL}" \
-  --enable-hands "${ENABLE_HANDS}" \
-  --hands-control "${HANDS_CONTROL}" \
-  --enable-camera "${ENABLE_CAMERA}" \
-  --enable-head-camera "${ENABLE_HEAD_CAMERA}" \
-  --enable-wrist-cameras "${ENABLE_WRIST_CAMERAS}" \
+SUP_RUN_CMD=(
+  /usr/bin/python3 -u -m hc_x1.supervisor run
+  --mode "${SUPERVISOR_MODE}"
+  "${USER_DISPLAY_ARGS[@]}"
+  --lock-fd 9
+  --lock-file "${LOCK_FILE}"
+  --project-root "${PROJECT_ROOT}"
+  --log-dir "${LOG_DIR}"
+  --hardware-config "${HARDWARE_CFG}"
+  --smoother-script "${PROJECT_ROOT}/hc_x1/joint_command_smoother.py"
+  --config "${PYTHON_SMOOTHER_CFG}"
+  --relay-script "${PROJECT_ROOT}/hc_x1/camera_domain_relay.py"
+  --upper-body-script "${PROJECT_ROOT}/src/hc_tj/run_hc_tj.sh"
+  "${UPPER_ARG_FLAGS[@]}"
+  --enable-chassis "${ENABLE_CHASSIS}"
+  --chassis-control "${CHASSIS_CONTROL}"
+  --enable-hands "${ENABLE_HANDS}"
+  --hands-control "${HANDS_CONTROL}"
+  --enable-camera "${ENABLE_CAMERA}"
+  --enable-head-camera "${ENABLE_HEAD_CAMERA}"
+  --enable-wrist-cameras "${ENABLE_WRIST_CAMERAS}"
   --enable-gpio-estop "${ENABLE_GPIO_ESTOP}"
+)
+
+if [[ "${SUPERVISOR_MODE}" == "daemon" ]]; then
+  exec "${SUP_RUN_CMD[@]}"
+fi
+
+_SUP_PID=""
+_forward_stop() {
+  [[ -n "${_SUP_PID}" ]] && kill -TERM "${_SUP_PID}" 2>/dev/null || true
+}
+trap _forward_stop HUP INT TERM
+"${SUP_RUN_CMD[@]}" --launcher-pid "$$" &
+_SUP_PID=$!
+exec 9>&-
+set +e
+while wait "${_SUP_PID}" 2>/dev/null; _rc=$?; kill -0 "${_SUP_PID}" 2>/dev/null; do :; done
+exit "${_rc}"
