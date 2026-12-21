@@ -29,3 +29,11 @@
 | `/observation/joint_states` + 手眼配置 | `/observation/cameras/{left,right}_wrist/extrinsics` | `geometry_msgs/msg/TransformStamped` |
 
 底盘和 OmniHand 驱动直接使用标准接口，不再经过控制适配器二次转发。相机适配器只转发 `CompressedImage`，不订阅 raw `sensor_msgs/Image`，也不在 Python 中进行 JPEG 编码。
+
+### X1L 头部相机外参
+
+`/observation/cameras/head/extrinsics` 的父帧是 `base_link`，子帧是 `eye_rgb_optical`，与头部彩色图、对齐深度图及 `CameraInfo` 一致。变换将光学坐标中的点映射到基座坐标，时间戳取自同一帧关节反馈。
+
+X1L 的 URDF 末端 `TBXJ_Link` 的 X 轴向左，Y 轴向上，Z 轴向前。发布端在正运动学结果右侧乘以 `head_to_depth_optical_xyz_rpy` 配置的安装变换。当前配置绕相机自身 Z 轴旋转 π，使 X 向右、Y 向下，光轴和原点保持不变。此项只校正轴向，RGB 光心偏移需另行标定。
+
+读取旧录包时，先核对机型、子帧和实际旋转。已是光学坐标的外参无需再旋转。X1 的 `camera_head` 和两腕外参各自沿用原有安装定义。

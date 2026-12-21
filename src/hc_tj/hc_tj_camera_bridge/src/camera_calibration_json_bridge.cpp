@@ -280,6 +280,7 @@ public:
     head_to_depth_optical_xyz_rpy_ = declare_xyz_rpy_parameter(
       "head_to_depth_optical_xyz_rpy",
       {0.0, 0.0, 0.0, 0.0, 0.0, 3.14159265358979323846});
+    head_to_optical_tf_ = make_transform_xyz_rpy(head_to_depth_optical_xyz_rpy_);
 
     if (!std::isfinite(publish_rate_hz) || publish_rate_hz <= 0.0) {
       throw std::invalid_argument("publish_rate_hz must be finite and greater than zero");
@@ -358,8 +359,9 @@ public:
       input_topic_.c_str(), camera_info_topic_.c_str(), publish_rate_hz);
     RCLCPP_INFO(
       get_logger(),
-      "dynamic base_link extrinsics from %s: head=%s (frame_id=%s)",
-      joint_state_topic_.c_str(), robot_extrinsics_topic_.c_str(), base_frame_.c_str());
+      "dynamic extrinsics from %s: head=%s (frame_id=%s, child_frame_id=%s)",
+      joint_state_topic_.c_str(), robot_extrinsics_topic_.c_str(), base_frame_.c_str(),
+      (robot_model_ == "x1l" ? rgb_optical_frame_ : head_camera_frame_).c_str());
     if (publish_wrist_extrinsics_) {
       RCLCPP_INFO(
         get_logger(),
@@ -873,10 +875,12 @@ private:
       if (const auto it_tb = positions.find("TB_Joint"); it_tb != positions.end()) {
         tb = it_tb->second;
       }
+      // X1L FK ends at TBXJ_Link (+X left, +Y up). Apply the mount correction
+      // in the camera frame. The aligned images and CameraInfo share the RGB axes.
       head_extrinsics_publisher_->publish(
         to_transform_stamped(
-          t_base_to_qg * compute_x1l_qg_to_head(jb, tb),
-          stamp, base_frame_, head_camera_frame_));
+          t_base_to_qg * compute_x1l_qg_to_head(jb, tb) * head_to_optical_tf_,
+          stamp, base_frame_, rgb_optical_frame_));
       if (publish_wrist_extrinsics_) {
         std::array<double, 7> q_left{};
         if (left_wrist_extrinsics_publisher_ && extract_arm("_L", q_left)) {
@@ -1061,6 +1065,7 @@ private:
   XyzRpy zhi_to_left_arm_base_xyz_rpy_{};
   XyzRpy zhi_to_head_camera_xyz_rpy_{};
   XyzRpy head_to_depth_optical_xyz_rpy_{};
+  tf2::Transform head_to_optical_tf_;
   int color_width_;
   int color_height_;
   int depth_width_;
