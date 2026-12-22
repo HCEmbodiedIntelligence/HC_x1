@@ -486,6 +486,8 @@ void HcTjMarvinBridgeNode::publish_drag_status(bool force) {
       {"supported", connect_arms_ && hw_control_mode_ == "impedance"},
       {"robot_connected", robot_connected_},
       {"hw_control_mode", hw_control_mode_},
+      {"waist_enabled", waist_cfg_.enabled},
+      {"waist_control_enabled", waist_control_enabled_},
       {"any_fault", any_fault},
       {"left", left_json},
       {"right", right_json},
